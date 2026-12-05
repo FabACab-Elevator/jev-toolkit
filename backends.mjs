@@ -24,6 +24,7 @@
  *   CLEF_EXTERNAL_OK=1 allow a non-local Clef host, public lanes only
  *   HAIKU_MODEL        default claude-haiku-5-5
  *   ANTHROPIC_API_KEY  (or an `ant auth login` profile) for haiku
+ *   JEV_DEBUG=1        print the reason a backend call failed to stderr
  */
 import { systemOne } from './client.mjs';
 
@@ -239,7 +240,8 @@ export async function decide({
     else if (backend === 'clef') out = await clefCall({ state, questions, tag, env, fetchImpl, logPath, timeoutMs });
     else if (backend === 'haiku') out = await haikuCall({ state, questions, env, anthropic, timeoutMs: Math.max(timeoutMs, 20000) });
     return out && { backend, ...out };
-  } catch {
+  } catch (err) {
+    if (env.JEV_DEBUG === '1') console.error(`[${backend}] ${err?.status ?? ''} ${err?.message || err}`);
     return null;
   }
 }

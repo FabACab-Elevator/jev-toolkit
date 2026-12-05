@@ -23,12 +23,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { decide, dataGate, BACKENDS } from './backends.mjs';
-import { sha256 } from './decision-log.mjs';
+import { logDir, sha256 } from './decision-log.mjs';
 import { loadLane } from './lanes/index.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 export function splitOf(row) {
   if (row.split === 'tune' || row.split === 'holdout') return row.split;
@@ -105,6 +104,7 @@ async function pool(items, limit, fn) {
 export async function scoreBackend({ lane, backend, rows, env = process.env, fetchImpl, anthropic, invariance = true, concurrency = 4 }) {
   const gate = dataGate(backend, lane.data, env);
   if (!gate.allowed) return { backend, skipped: gate.reason };
+  if (!rows.length) return { backend, skipped: 'no rows to score' };
 
   const ask = (questions) => (row) =>
     decide({ backend, dataClass: lane.data, state: row.text, questions, tag: `replay:${lane.name}`, env, fetchImpl, anthropic, timeoutMs: 10000 });
@@ -156,8 +156,8 @@ export async function scoreBackend({ lane, backend, rows, env = process.env, fet
   const bar = lane.bar || {};
   const agreement = n ? agree / n : 0;
   let status = 'FAIL';
-  if (!answered) status = 'NO ANSWERS (check the key or server)';
-  else if (n < (bar.minHoldout ?? 0)) status = 'TOO FEW';
+  if (n === 0 || n < (bar.minHoldout ?? 0)) status = 'TOO FEW';
+  if (n > 0 && !answered) status = 'NO ANSWERS (check the key or server; JEV_DEBUG=1 shows why)';
   else if (agreement >= (bar.minAgreement ?? 0) && critical <= (bar.maxCriticalMisses ?? Infinity)) status = 'PASS';
 
   return {
@@ -242,14 +242,14 @@ async function main() {
   }
   console.log(formatTable(lane, results));
 
-  const outDir = path.join(HERE, 'replays');
+  const outDir = path.join(logDir(), 'replays');
   fs.mkdirSync(outDir, { recursive: true });
   const out = path.join(outDir, `${lane.name}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   fs.writeFileSync(out, JSON.stringify({ lane: lane.name, bar: lane.bar, labelsFile: path.basename(labelsFile), results }, null, 2));
   console.error(`saved ${out}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1] || '.')).href) {
   main().catch((err) => {
     console.error(err.message || err);
     process.exit(1);

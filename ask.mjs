@@ -14,6 +14,7 @@
  * This runs beside the box's ~/.local/bin/jev-ask; it doesn't replace it.
  */
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { decide, dataGate, BACKENDS } from './backends.mjs';
 import { logDecision, purgeTextLog } from './decision-log.mjs';
 import { laneNames, loadLane } from './lanes/index.mjs';
@@ -58,7 +59,13 @@ export async function ask({ lane, text, backend, env = process.env, fetchImpl, a
     latencyMs: result?.latencyMs ?? null,
     costUsd: result?.costUsd ?? null,
     sha256: sha,
-    ...(result ? {} : { note: dataGate(backend, lane.data, env).reason }),
+    ...(result
+      ? {}
+      : {
+          note: dataGate(backend, lane.data, env).allowed
+            ? 'no answer (killed, unconfigured or failed; JEV_DEBUG=1 shows why)'
+            : dataGate(backend, lane.data, env).reason,
+        }),
   };
 }
 
@@ -87,7 +94,7 @@ async function main() {
   console.log(JSON.stringify(await ask({ lane, text, backend })));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1] || '.')).href) {
   main().catch((err) => {
     console.error(err.message || err);
     process.exit(1);

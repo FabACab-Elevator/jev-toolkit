@@ -162,6 +162,32 @@ describe('decision log', () => {
     expect(textLoggingOn('a', { JEV_LOG_TEXT: 'b' })).toBe(false);
   });
 
+  it('refuses a bad retention value instead of purging everything', () => {
+    const dir = tmp();
+    const env = { JEV_LOG_DIR: dir, JEV_LOG_TEXT: '1' };
+    logDecision({ lane: 'l', text: 'keep me', backend: 'jev', result: null, verdict: 'x', env });
+    for (const days of ['abc', '30d', '', '0', '-1']) expect(() => purgeTextLog({ env, days })).toThrow(/retention/);
+    expect(() => purgeTextLog({ env: { ...env, JEV_TEXT_RETENTION_DAYS: '' } })).toThrow(/retention/);
+    expect(fs.readFileSync(path.join(dir, 'text-log', 'l.jsonl'), 'utf8')).toContain('keep me');
+  });
+
+  it('purges old labels on non-public lanes and keeps public-lane labels', () => {
+    const dir = tmp();
+    const now = Date.parse('2026-12-05T00:00:00Z');
+    fs.mkdirSync(path.join(dir, 'labels'));
+    const rows = [
+      { at: '2026-10-01T00:00:00Z', data: 'public', text: 'old public', label: 'keep' },
+      { at: '2026-10-01T00:00:00Z', data: 'private', text: 'old private', label: 'a' },
+      { at: '2026-12-01T00:00:00Z', data: 'private', text: 'new private', label: 'a' },
+    ];
+    fs.writeFileSync(path.join(dir, 'labels', 'x.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    expect(purgeTextLog({ env: { JEV_LOG_DIR: dir }, now })).toEqual({ kept: 2, removed: 1 });
+    const left = fs.readFileSync(path.join(dir, 'labels', 'x.jsonl'), 'utf8');
+    expect(left).toContain('old public');
+    expect(left).toContain('new private');
+    expect(left).not.toContain('old private');
+  });
+
   it('purges text older than the retention window', () => {
     const dir = tmp();
     const env = { JEV_LOG_DIR: dir, JEV_LOG_TEXT: '1' };
@@ -209,6 +235,8 @@ describe('ask', () => {
     const out = await ask({ lane, text: 'x', backend: 'clef', env: { JEV_LOG_DIR: tmp() } });
     expect(out.verdict).toBe('maybe');
     expect(out.note).toMatch(/CLEF_BASE_URL/);
+    const killed = await ask({ lane, text: 'x', backend: 'jev', env: { JEV_LOG_DIR: tmp(), JEV_ENABLED: '0' } });
+    expect(killed.note).toMatch(/^no answer/);
   });
 
   it('returns the lane verdict from a backend answer', async () => {
@@ -284,6 +312,11 @@ describe('replay', () => {
     expect(r.status).toBe('PASS');
   });
 
+  it('skips a backend when there are no rows', async () => {
+    const lane = await loadLane('danny-relevance');
+    expect(await scoreBackend({ lane, backend: 'jev', rows: [], env: { TYPESAFE_API_KEY: 'k' } })).toEqual({ backend: 'jev', skipped: 'no rows to score' });
+  });
+
   it('reports NO ANSWERS rather than a 0% score when nothing answered', async () => {
     const lane = await loadLane('danny-relevance');
     const r = await scoreBackend({ lane, backend: 'jev', rows: [{ text: 'x', label: 'keep' }], env: {} });
@@ -318,5 +351,7 @@ describe('label', () => {
     expect(labelFromKey('Drop', labels)).toBe('drop');
     expect(labelFromKey('', labels)).toBeNull();
     expect(labelFromKey('x', labels)).toBeNull();
+    expect(labelFromKey('dunno', labels)).toBeNull();
+    expect(labelFromKey('m', ['maybe', 'mixed'])).toBeNull();
   });
 });

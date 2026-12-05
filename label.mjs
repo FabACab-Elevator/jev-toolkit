@@ -6,9 +6,11 @@
  *   node label.mjs danny-relevance --limit 150
  *
  * Shows each item's text (never the model's verdict, so the label is yours),
- * asks for a label by its first letter, and appends { sha256, text, label } to
+ * asks for a label, and appends { at, data, sha256, text, label } to
  * labels/<lane>.jsonl. Rows already labeled are skipped, so you can stop and
- * come back. Enter on its own skips an item; q quits.
+ * come back. Type a whole label or a letter that starts only one label; Enter
+ * on its own skips an item; q quits. Labels on non-public lanes are purged with
+ * the text log; public-lane labels are kept as the evaluation set.
  *
  * Needs text logging on for the lane (JEV_LOG_TEXT); labels/ stays on this
  * machine (gitignored). Feed the file to replay.mjs.
@@ -16,6 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import { pathToFileURL } from 'node:url';
 import { logDir } from './decision-log.mjs';
 import { loadLane } from './lanes/index.mjs';
 
@@ -30,10 +33,14 @@ export function pendingRows(textRows, labeledShas) {
   return out;
 }
 
+/** An exact label, or a single letter that starts exactly one label. */
 export function labelFromKey(key, labels) {
   const k = String(key).trim().toLowerCase();
   if (!k) return null;
-  return labels.find((l) => l === k || l[0] === k[0]) ?? null;
+  if (labels.includes(k)) return k;
+  if (k.length !== 1) return null;
+  const hits = labels.filter((l) => l[0] === k);
+  return hits.length === 1 ? hits[0] : null;
 }
 
 const readJsonl = (file) =>
@@ -54,6 +61,10 @@ async function main() {
   }
   const li = args.indexOf('--limit');
   const limit = li >= 0 ? Number(args[li + 1]) : Infinity;
+  if (!(limit > 0)) {
+    console.error('--limit needs a number above 0');
+    process.exit(2);
+  }
   const lane = await loadLane(name);
   const dir = logDir();
   const textFile = path.join(dir, 'text-log', `${lane.name}.jsonl`);
@@ -72,15 +83,19 @@ async function main() {
     const ans = await rl.question(`${keys}  (enter skips, q quits) > `);
     if (ans.trim().toLowerCase() === 'q') break;
     const label = labelFromKey(ans, lane.labels);
-    if (!label) continue;
-    fs.appendFileSync(labelFile, `${JSON.stringify({ sha256: row.sha256, text: row.text, label })}\n`);
+    if (!label) {
+      if (ans.trim()) console.log(`  "${ans.trim()}" isn't a label; skipped.`);
+      continue;
+    }
+    const at = new Date().toISOString();
+    fs.appendFileSync(labelFile, `${JSON.stringify({ at, data: lane.data ?? 'private', sha256: row.sha256, text: row.text, label })}\n`);
     done++;
   }
   rl.close();
   console.log(`\n${done} labeled; file: ${labelFile}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1] || '.')).href) {
   main().catch((err) => {
     console.error(err.message || err);
     process.exit(1);
