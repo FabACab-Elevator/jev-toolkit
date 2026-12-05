@@ -34,9 +34,32 @@ Nothing calls Jev without `TYPESAFE_API_KEY`. `JEV_ENABLED=0` is the kill switch
 | `node verify.mjs --goal "..." --tests out.txt --pr-body pr.md` | **"Is it done?"** Code first checks that tests ran and passed and that the four Jolted PR sections are present. Then Jev judges goal coverage, scope creep and never-list hits. Prints `ready`, `fix` or `human`. |
 | `npm run eval` | Runs the router on `examples/jobs.json` (25 labeled jobs) and prints routing accuracy, latency and cost. |
 | `node bench-sheetgoods.mjs --file items.json` | Compares Jev with labeled sheet-goods items. Jolted's fixtures are at `functions/src/erp-read/fixtures/sheet-goods-samples.json`. |
-| `npm test` | Offline tests: no key, fetch is stubbed. |
+| `node ask.mjs <lane> [--backend jev\|clef\|haiku]` | Asks one **lane** about one item read from stdin (plain text or `{"text": ...}`) and prints the verdict as JSON. Same answers shape on every backend. Runs beside the box's `jev-ask`; it doesn't replace it. |
+| `node label.mjs <lane> [--limit 150]` | Shows logged items one at a time (never the model's verdict) and saves your label to `labels/<lane>.jsonl`. Needs text logging on for the lane. |
+| `node replay.mjs <lane> --labels labels/<lane>.jsonl --backends jev,clef,haiku` | Scores each backend against your labels on the held-back half and prints one table: agreement with a 95% interval, critical misses, name-swap flips, Brier, latency, cost, and PASS / FAIL / TOO FEW against the lane's bar. |
+| `npm test` | Offline tests: no key, fetch and the Anthropic client are stubbed. |
 
 Every question and threshold lives in `questions.mjs`. Decisions are logged to `log.jsonl` (gitignored): model, tokens, latency, cost and answers. State is never logged.
+
+## Lanes, backends and the replay harness
+
+A **lane** is one decision the fleet makes over and over, written once in `lanes/<name>.mjs`: its data class (`public` or `private`), its typed questions, the code that turns answers into a verdict, the miss that matters most, and the **bar** it must pass before anything acts on it. `lanes/danny-relevance.mjs` is the first one. Its thresholds come from the vault spec; its question wording is a reconstruction, because the live wording sits in the box's `jev-ask` config, not in this repo. Copy the box's wording in before comparing a replay with the live shadow logs.
+
+**Backends** (`backends.mjs`) all take the same questions and return Jev-shaped answers:
+
+| Backend | What it calls | May see |
+|---|---|---|
+| `jev` | TypeSafe Jev, `TYPESAFE_API_KEY` | Public lanes only (the 2026-10-17 exception) |
+| `clef` | Clef through SGLang's Jev-compatible `POST {CLEF_BASE_URL}/v1/systemone`; model `CLEF_MODEL` (default `Cloudflare/clef-flash`) | Any lane when `CLEF_BASE_URL` is this machine, a private LAN or the tailnet. Any other host: public lanes only, and only with `CLEF_EXTERNAL_OK=1`, which needs its own dated exception first |
+| `haiku` | Claude Haiku 5.5 through `@anthropic-ai/sdk` (`ant auth login`, or `ANTHROPIC_API_KEY`), schema-constrained JSON | Any lane |
+
+The gate fails closed: a lane without a data class counts as private. `JEV_ENABLED=0` still turns every backend off, and a gated or failed call returns the lane's fallback verdict so a person decides.
+
+Haiku's probabilities are its own estimate, not a calibrated readout; the replay's Brier line is there to check that. The Clef endpoint path and body come from the Clef-flash model card (SGLang); serving it needs an NVIDIA GPU, which is untested here.
+
+**Decision log** (`decision-log.mjs`): each `ask.mjs` call appends to `decisions/<lane>.jsonl` with the input's sha256 and length, never the text. Text is kept only for lanes named in `JEV_LOG_TEXT` (`1` for all, or a comma list), in `text-log/<lane>.jsonl` on this machine. `node ask.mjs --purge-text` drops text older than `JEV_TEXT_RETENTION_DAYS` (default 30); run it from cron. `decisions/`, `text-log/`, `labels/` and `replays/` are gitignored.
+
+**The loop:** turn text logging on for a public lane, let it collect, label 150 or more items with `label.mjs`, then run `replay.mjs` on all three backends. Rows split by a hash of their text, about half each: reword questions using the tune half only, and read only the holdout score. A lane moves from log-only to acting only when a backend passes its bar there.
 
 ## Optional Claude Code hooks
 

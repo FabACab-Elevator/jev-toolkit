@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+/**
+ * Label logged items for a lane, one keypress-and-enter at a time.
+ *
+ *   node label.mjs danny-relevance            label new rows from text-log/danny-relevance.jsonl
+ *   node label.mjs danny-relevance --limit 150
+ *
+ * Shows each item's text (never the model's verdict, so the label is yours),
+ * asks for a label by its first letter, and appends { sha256, text, label } to
+ * labels/<lane>.jsonl. Rows already labeled are skipped, so you can stop and
+ * come back. Enter on its own skips an item; q quits.
+ *
+ * Needs text logging on for the lane (JEV_LOG_TEXT); labels/ stays on this
+ * machine (gitignored). Feed the file to replay.mjs.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { logDir } from './decision-log.mjs';
+import { loadLane } from './lanes/index.mjs';
+
+export function pendingRows(textRows, labeledShas) {
+  const seen = new Set(labeledShas);
+  const out = [];
+  for (const r of textRows) {
+    if (seen.has(r.sha256)) continue;
+    seen.add(r.sha256);
+    out.push(r);
+  }
+  return out;
+}
+
+export function labelFromKey(key, labels) {
+  const k = String(key).trim().toLowerCase();
+  if (!k) return null;
+  return labels.find((l) => l === k || l[0] === k[0]) ?? null;
+}
+
+const readJsonl = (file) =>
+  fs.existsSync(file)
+    ? fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+    : [];
+
+async function main() {
+  const args = process.argv.slice(2);
+  const name = args[0];
+  if (!name) {
+    console.error('usage: node label.mjs <lane> [--limit N]');
+    process.exit(2);
+  }
+  const li = args.indexOf('--limit');
+  const limit = li >= 0 ? Number(args[li + 1]) : Infinity;
+  const lane = await loadLane(name);
+  const dir = logDir();
+  const textFile = path.join(dir, 'text-log', `${lane.name}.jsonl`);
+  const labelFile = path.join(dir, 'labels', `${lane.name}.jsonl`);
+  const todo = pendingRows(readJsonl(textFile), readJsonl(labelFile).map((r) => r.sha256)).slice(0, limit);
+  if (!todo.length) {
+    console.log(`Nothing to label in ${textFile}. Is JEV_LOG_TEXT on for ${lane.name}?`);
+    return;
+  }
+  fs.mkdirSync(path.dirname(labelFile), { recursive: true });
+  const keys = lane.labels.map((l) => `${l[0]}=${l}`).join(' ');
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let done = 0;
+  for (const row of todo) {
+    console.log(`\n--- ${done + 1}/${todo.length} ---\n${row.text}\n`);
+    const ans = await rl.question(`${keys}  (enter skips, q quits) > `);
+    if (ans.trim().toLowerCase() === 'q') break;
+    const label = labelFromKey(ans, lane.labels);
+    if (!label) continue;
+    fs.appendFileSync(labelFile, `${JSON.stringify({ sha256: row.sha256, text: row.text, label })}\n`);
+    done++;
+  }
+  rl.close();
+  console.log(`\n${done} labeled; file: ${labelFile}`);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch((err) => {
+    console.error(err.message || err);
+    process.exit(1);
+  });
+}

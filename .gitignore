@@ -4,3 +4,7 @@ log.jsonl
 hook-log.jsonl
 .env
 .env.*
+decisions/
+text-log/
+labels/
+replays/
