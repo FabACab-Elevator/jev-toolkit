@@ -155,10 +155,11 @@ export async function scoreBackend({ lane, backend, rows, env = process.env, fet
   const n = rows.length;
   const bar = lane.bar || {};
   const agreement = n ? agree / n : 0;
-  let status = 'FAIL';
-  if (n === 0 || n < (bar.minHoldout ?? 0)) status = 'TOO FEW';
+  let status;
   if (n > 0 && !answered) status = 'NO ANSWERS (check the key or server; JEV_DEBUG=1 shows why)';
+  else if (n === 0 || n < (bar.minHoldout ?? 0)) status = 'TOO FEW';
   else if (agreement >= (bar.minAgreement ?? 0) && critical <= (bar.maxCriticalMisses ?? Infinity)) status = 'PASS';
+  else status = 'FAIL';
 
   return {
     backend,

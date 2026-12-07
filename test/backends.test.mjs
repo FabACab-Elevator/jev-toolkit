@@ -296,6 +296,15 @@ describe('replay', () => {
     expect(formatTable(lane, [r, { backend: 'clef', skipped: 'CLEF_BASE_URL is not set' }])).toMatch(/\| jev \| 3 \| 66\.7%.*TOO FEW \|[\s\S]*skipped: CLEF_BASE_URL/);
   });
 
+  it('never reports PASS below the holdout minimum, even when every row agrees', async () => {
+    const lane = await loadLane('danny-relevance');
+    const { fn } = stubFetch(() => dannyAnswers(2.5));
+    const rows = Array.from({ length: 5 }, (_, i) => ({ text: `k${i}`, label: 'keep' }));
+    const r = await scoreBackend({ lane, backend: 'jev', rows, env: { TYPESAFE_API_KEY: 'k' }, fetchImpl: fn });
+    expect(r.agreement).toBe(1);
+    expect(r.status).toBe('TOO FEW');
+  });
+
   it('measures name-swap flips on a lane with a choice question', async () => {
     const lane = {
       name: 't',
