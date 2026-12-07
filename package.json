@@ -2,16 +2,22 @@
   "name": "jev-toolkit",
   "private": true,
   "type": "module",
-  "description": "Personal Jev (TypeSafe) decision layer: job router, done-check, Claude Code guard hooks, benchmarks.",
+  "description": "Personal decision layer on Jev, Clef or Haiku: lanes, job router, done-check, Claude Code guard hooks, replay harness.",
   "scripts": {
     "test": "vitest run",
     "dispatch": "node dispatch.mjs",
     "verify": "node verify.mjs",
     "eval": "node eval.mjs",
-    "bench:sheetgoods": "node bench-sheetgoods.mjs"
+    "bench:sheetgoods": "node bench-sheetgoods.mjs",
+    "ask": "node ask.mjs",
+    "label": "node label.mjs",
+    "replay": "node replay.mjs"
   },
   "engines": { "node": ">=20" },
   "devDependencies": {
     "vitest": "^2.1.9"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0"
   }
 }
