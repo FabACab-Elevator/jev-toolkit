@@ -155,11 +155,14 @@ export async function scoreBackend({ lane, backend, rows, env = process.env, fet
   const n = rows.length;
   const bar = lane.bar || {};
   const agreement = n ? agree / n : 0;
+  const tuneRows = rows.filter((row) => splitOf(row) === 'tune').length;
   let status;
   if (n > 0 && !answered) status = 'NO ANSWERS (check the key or server; JEV_DEBUG=1 shows why)';
-  else if (n === 0 || n < (bar.minHoldout ?? 0)) status = 'TOO FEW';
-  else if (agreement >= (bar.minAgreement ?? 0) && critical <= (bar.maxCriticalMisses ?? Infinity)) status = 'PASS';
-  else status = 'FAIL';
+  else if (n - tuneRows === 0 || n - tuneRows < (bar.minHoldout ?? 0)) status = 'TOO FEW';
+  else if (agreement >= (bar.minAgreement ?? 0) && critical <= (bar.maxCriticalMisses ?? Infinity)) {
+    // Tune rows are where the questions were reworded, so they can't vouch for a PASS.
+    status = tuneRows ? 'NOT QUALIFYING (tune rows included; drop --all)' : 'PASS';
+  } else status = 'FAIL';
 
   return {
     backend,
@@ -167,6 +170,7 @@ export async function scoreBackend({ lane, backend, rows, env = process.env, fet
     n,
     answered,
     unanswered: n - answered,
+    tuneRows,
     agreement,
     ci95: wilson(agree, n),
     criticalMisses: critical,

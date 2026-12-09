@@ -19,8 +19,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
-import { logDir } from './decision-log.mjs';
+import { appendJsonl, logDir } from './decision-log.mjs';
 import { loadLane } from './lanes/index.mjs';
+
+/**
+ * Make captured text inert for the terminal: control characters (escape
+ * sequences, carriage returns, backspaces) and bidi overrides are shown as
+ * visible \\x.. or \\u{....} codes, so a post can't hide, move or rewrite
+ * what the labeler sees. Newlines and tabs stay.
+ */
+export function inertText(text) {
+  return String(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => {
+    const n = c.codePointAt(0);
+    return n <= 0xff ? `\\x${n.toString(16).padStart(2, '0')}` : `\\u{${n.toString(16)}}`;
+  });
+}
 
 export function pendingRows(textRows, labeledShas) {
   const seen = new Set(labeledShas);
@@ -74,12 +87,11 @@ async function main() {
     console.log(`Nothing to label in ${textFile}. Is JEV_LOG_TEXT on for ${lane.name}?`);
     return;
   }
-  fs.mkdirSync(path.dirname(labelFile), { recursive: true });
   const keys = lane.labels.map((l) => `${l[0]}=${l}`).join(' ');
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   let done = 0;
   for (const row of todo) {
-    console.log(`\n--- ${done + 1}/${todo.length} ---\n${row.text}\n`);
+    console.log(`\n--- ${done + 1}/${todo.length} ---\n${inertText(row.text)}\n`);
     const ans = await rl.question(`${keys}  (enter skips, q quits) > `);
     if (ans.trim().toLowerCase() === 'q') break;
     const label = labelFromKey(ans, lane.labels);
@@ -88,7 +100,7 @@ async function main() {
       continue;
     }
     const at = new Date().toISOString();
-    fs.appendFileSync(labelFile, `${JSON.stringify({ at, data: lane.data ?? 'private', sha256: row.sha256, text: row.text, label })}\n`);
+    appendJsonl(labelFile, { at, data: lane.data ?? 'private', sha256: row.sha256, text: row.text, label });
     done++;
   }
   rl.close();

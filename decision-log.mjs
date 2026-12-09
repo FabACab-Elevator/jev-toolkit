@@ -33,10 +33,50 @@ export function textLoggingOn(lane, env = process.env) {
   return v.split(',').map((s) => s.trim()).includes(lane);
 }
 
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 10_000;
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Run fn while holding <file>.lock, a directory made with mkdir (atomic on
+ * every local filesystem). Appends and the purge's rewrite both take it, so a
+ * row can't land between the purge's last read and its rename. A lock older
+ * than 30 s is treated as left behind by a crashed process and removed.
+ */
+export function withFileLock(file, fn) {
+  const lock = `${file}.lock`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const start = Date.now();
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) fs.rmSync(lock, { recursive: true, force: true });
+      } catch {
+        /* lock went away between checks; retry */
+      }
+      if (Date.now() - start > LOCK_WAIT_MS) throw new Error(`timed out waiting for ${lock}`);
+      pause(20);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
+
+/** Append one JSON row under the file's lock. Throws on failure. */
+export function appendJsonl(file, row) {
+  withFileLock(file, () => fs.appendFileSync(file, `${JSON.stringify(row)}\n`));
+}
+
 function append(file, row) {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+    appendJsonl(file, row);
   } catch {
     /* logging must never break a decision */
   }
@@ -74,26 +114,26 @@ export function retentionDays(days, env = process.env) {
 }
 
 /**
- * Rewrite one JSONL file keeping rows `keepRow` accepts. Writes a temp file
- * and renames it over the original, then carries over any rows appended while
- * the purge ran, so a live ask.mjs call never loses a row.
+ * Rewrite one JSONL file keeping rows `keepRow` accepts. Holds the file's lock
+ * (the same one every append takes) from the read through the rename, so a
+ * live ask.mjs or label.mjs append either lands before the read or waits until
+ * the new file is in place. Writes a temp file and renames it over the original.
  */
 function rewriteJsonl(file, keepRow) {
-  const before = fs.readFileSync(file, 'utf8');
-  const rows = before.split('\n').filter(Boolean);
-  const keep = rows.filter((line) => {
-    try {
-      return keepRow(JSON.parse(line));
-    } catch {
-      return false;
-    }
+  return withFileLock(file, () => {
+    const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    const keep = rows.filter((line) => {
+      try {
+        return keepRow(JSON.parse(line));
+      } catch {
+        return false;
+      }
+    });
+    const tmp = `${file}.purge-${process.pid}`;
+    fs.writeFileSync(tmp, keep.length ? `${keep.join('\n')}\n` : '');
+    fs.renameSync(tmp, file);
+    return { kept: keep.length, removed: rows.length - keep.length };
   });
-  const tmp = `${file}.purge-${process.pid}`;
-  fs.writeFileSync(tmp, keep.length ? `${keep.join('\n')}\n` : '');
-  const late = fs.readFileSync(file, 'utf8').slice(before.length);
-  if (late) fs.appendFileSync(tmp, late);
-  fs.renameSync(tmp, file);
-  return { kept: keep.length, removed: rows.length - keep.length };
 }
 
 /**
