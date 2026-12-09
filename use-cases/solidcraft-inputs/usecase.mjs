@@ -80,27 +80,38 @@ const NOISE_SPAN_RES = [
   /\b\d+\s*x\s*\d+(?:\.\d+)?\s*["”]?/gi, // "x 2"" bar / size pairs
 ];
 
+const MEASURE_RE = /\b(?:in|inches|lbs?|pounds)\b|["”]/i;
+const MIXED_FRACTION_RE = /\b(\d{1,3})\s+(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*(?:"|”|in\b|inches))?/g;
+const GROUPED_LBS_RE = /\b(\d{1,2},\d{3})\s*(?:lbs?\b|#|pounds\b)/gi;
+
 function findCandidates(text) {
   const lines = text.split('\n');
   const found = [];
   const numRe = /(\d{1,3})\s*'\s*-?\s*(\d{1,2}(?:\.\d+)?)?\s*(?:"|”|“|in\b)?|(\d{1,4}(?:\.\d+)?)\s*("|”|“|in\b|inches|lbs?\b|#)?/g;
   lines.forEach((line, li) => {
     if (NOISE_LINE_RE.test(line) && !LABEL_RE.test(line.replace(NOISE_LINE_RE, ''))) return;
+    // Measurements the noise masks would erase: mixed fractions ("80 1/2 in") and grouped
+    // capacities ("2,500 lbs"). Only in measurement context; read before masking, then blanked.
+    const exact = [];
     let masked = line;
+    if (LABEL_RE.test(line) || MEASURE_RE.test(line)) {
+      masked = masked.replace(MIXED_FRACTION_RE, (s, whole, num, den) => {
+        // Cab dimensions run 10 in and up; a small mixed fraction is a part size ("1 1/2" handrail) unless it's a drop or gap.
+        const big = Number(whole) >= 10 || /\b(?:drop|gap)\b/i.test(line);
+        if (big && Number(den) > 0 && Number(num) < Number(den)) exact.push({ val: Number(whole) + Number(num) / Number(den), s: s.trim() });
+        return ' '.repeat(s.length);
+      });
+      masked = masked.replace(GROUPED_LBS_RE, (s, n) => {
+        exact.push({ val: Number(n.replace(/,/g, '')), s: s.trim() });
+        return ' '.repeat(s.length);
+      });
+    }
     for (const re of NOISE_SPAN_RES) masked = masked.replace(re, (s) => ' '.repeat(s.length));
     // "circle one" option rows: only small integers / option words, no unit, e.g. "1 2 3 4 5 6 7 8 9 10"
     const nums = masked.match(/\d+(?:\.\d+)?/g) || [];
     const optionRow = nums.length >= 4 && nums.every((n) => Number.isInteger(Number(n)) && Number(n) <= 12);
-    const lonely = nums.length === 1; // the only number on its line (survey fill-in style)
-    let m;
-    numRe.lastIndex = 0;
-    while ((m = numRe.exec(masked))) {
-      const s = m[0].trim();
-      if (!s) { numRe.lastIndex++; continue; }
-      let val; let unit = false;
-      if (m[1] !== undefined && /'/.test(s)) { val = Number(m[1]) * 12 + Number(m[2] || 0); unit = true; } else { val = Number(m[3]); unit = Boolean(m[4]); }
-      if (val < 5 && Number.isInteger(val) && !unit && !/\b(?:drop|gap)\b/i.test(line)) continue; // diagram labels / item numbers / counts
-      if (!Number.isFinite(val) || val <= 0 || /^\d{5,}$/.test(String(m[3] ?? ''))) continue;
+    const lonely = nums.length + exact.length === 1; // the only number on its line (survey fill-in style)
+    const add = (val, s, unit) => {
       const near = [line, lines[li - 1] || '', lines[li + 1] || '', lines[li - 2] || '', lines[li + 2] || ''];
       const sameLineLabel = LABEL_RE.test(line);
       const nearLabel = near.slice(1).some((l) => LABEL_RE.test(l));
@@ -116,6 +127,18 @@ function findCandidates(text) {
       const squash = (l) => l.replace(/\s+/g, ' ').trim().slice(0, 70);
       const ctx = [lines[li - 1] && `above: "${squash(lines[li - 1])}"`, `line: "${squash(line)}"`, lines[li + 1] && `below: "${squash(lines[li + 1])}"`].filter(Boolean).join(' | ');
       found.push({ value: val, raw: s, score, li, ctx });
+    };
+    for (const e of exact) add(e.val, e.s, true);
+    let m;
+    numRe.lastIndex = 0;
+    while ((m = numRe.exec(masked))) {
+      const s = m[0].trim();
+      if (!s) { numRe.lastIndex++; continue; }
+      let val; let unit = false;
+      if (m[1] !== undefined && /'/.test(s)) { val = Number(m[1]) * 12 + Number(m[2] || 0); unit = true; } else { val = Number(m[3]); unit = Boolean(m[4]); }
+      if (val < 5 && Number.isInteger(val) && !unit && !/\b(?:drop|gap)\b/i.test(line)) continue; // diagram labels / item numbers / counts
+      if (!Number.isFinite(val) || val <= 0 || /^\d{5,}$/.test(String(m[3] ?? ''))) continue;
+      add(val, s, unit);
     }
   });
   found.sort((a, b) => b.score - a.score || a.li - b.li);
@@ -222,8 +245,9 @@ export default {
       }
       const dr = one(marks.drop);
       if (dr && Number.isFinite(Number(dr))) {
+        // Code wins here too: the circled drop replaces Jev's, and the conflict is kept for the reviewer.
         if (v.drop !== null && v.drop !== Number(dr)) conflicts.push(`drop: jev ${v.drop} vs survey circled ${dr}`);
-        if (v.drop === null) { v.drop = Number(dr); source.drop = `survey_marks:drop ${dr}`; clear('drop'); }
+        v.drop = Number(dr); source.drop = `survey_marks:drop ${dr}`; clear('drop');
       }
     }
     // Hatch quadrant in code from offsets (x from A side wall along B width, y from back wall toward door).
@@ -243,6 +267,11 @@ export default {
       if (hc >= T.fieldConf && hl !== 'not_stated') { hatch = { location: hl }; source.escape_hatch = 'jev:coarse'; }
       else if (hc < T.fieldConf) needs.push('escape_hatch');
     }
+
+    // The engine can't draw a cab without its width, a depth and its height, so "none" for any of
+    // them is never complete, however sure Jev is that the text doesn't give it.
+    for (const k of ['B', 'H']) if (v[k] === null && !needs.includes(k)) needs.push(k);
+    if (v.A === null && v.C === null && !needs.includes('A')) needs.push('A');
 
     const shaped = {
       model: v.model, opening: v.opening, A: v.A, B: v.B, C: v.C, H: v.H, drop: v.drop,

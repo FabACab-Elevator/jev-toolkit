@@ -65,7 +65,7 @@ export async function ask({ lane, text, input = { text }, backend, env = process
     anthropic,
   });
   const verdict = verdictFor(lane, result ? result.answers : null, ctx);
-  const sha = logDecision({ lane: lane.name, text, backend, result, verdict, env });
+  const sha = logDecision({ lane: lane.name, text, input, backend, result, verdict, env });
   return {
     lane: lane.name,
     backend,

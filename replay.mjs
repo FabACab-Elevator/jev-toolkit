@@ -25,7 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decide, dataGate, BACKENDS } from './backends.mjs';
-import { logDir, sha256 } from './decision-log.mjs';
+import { logDir, sha256, itemSha } from './decision-log.mjs';
 import { loadLane, prepareFor } from './lanes/index.mjs';
 
 
@@ -107,7 +107,7 @@ export async function scoreBackend({ lane, backend, rows, env = process.env, fet
   if (!rows.length) return { backend, skipped: 'no rows to score' };
 
   // Each row gets its own state and questions (a box lane builds them from the item).
-  const prepared = rows.map((row) => prepareFor(lane, row.input ?? { text: row.text }));
+  const prepared = rows.map((row) => prepareFor(lane, { ...(row.input ?? {}), text: row.text }));
   const neutral = prepared.map((p) => (invariance ? neutralizeChoices(p.questions) : { changed: false }));
   const ask = (pick) => (row, i) => {
     const questions = pick(i);
@@ -135,7 +135,7 @@ export async function scoreBackend({ lane, backend, rows, env = process.env, fet
   rows.forEach((row, i) => {
     const r = base[i];
     const predicted = r ? lane.verdict(r.answers, prepared[i].ctx) : null;
-    perRow.push({ sha256: sha256(row.text), label: row.label, predicted });
+    perRow.push({ sha256: itemSha(row.text, row.input), label: row.label, predicted });
     if (!r) return;
     answered++;
     cost += r.costUsd || 0;

@@ -14,7 +14,10 @@ export default {
   description: 'Is this a skeleton cab? yes | no | check',
   prepare(input) {
     const text = clip(input.text);
-    const kw = /\bskeleton\b|\bskel\b/i.test(text);
+    // A negated mention ("not a skeleton", "no skeleton", "non-skeleton") is not evidence of a skeleton cab.
+    const NEG_RE = /\b(?:not|no|non|isn'?t|without)\b[\s-]*(?:a\s+|an\s+)?(?:skeleton|skel)\b/i;
+    const kw = /\bskeleton\b|\bskel\b/i.test(text.replace(new RegExp(NEG_RE.source, 'gi'), ' '));
+    const negated = NEG_RE.test(text);
     const nums = [...text.matchAll(/\b(\d{2,3}\.\d+)\b/g)].map((m) => Number(m[1]));
     const halfInch = nums.filter((n) => Math.abs((n % 1) - 0.5) < 0.01).length;
     const state = {
@@ -25,11 +28,12 @@ export default {
       is_skeleton: noul('The drawing notes say or clearly imply this cab is a skeleton cab / skeleton shell / open-frame shell.'),
       explicitly_not_skeleton: noul('The notes say the cab has a standard solid steel shell, or explicitly say it is not a skeleton cab.'),
     };
-    return { state, questions, ctx: { kw, halfInch, decimals: nums.length } };
+    return { state, questions, ctx: { kw, negated, halfInch, decimals: nums.length } };
   },
-  decide(a, { kw, halfInch, decimals }) {
-    const code = { skeleton_keyword: kw, half_inch_lengths: halfInch, decimal_lengths: decimals };
-    if (!a) return { verdict: kw ? 'yes' : 'check', reasons: ['jev unavailable'], code };
+  decide(a, { kw, negated, halfInch, decimals }) {
+    const code = { skeleton_keyword: kw, negated_keyword: Boolean(negated), half_inch_lengths: halfInch, decimal_lengths: decimals };
+    // Without Jev, only an unnegated mention with no denial anywhere counts as yes; anything mixed is a check.
+    if (!a) return { verdict: kw && !negated ? 'yes' : 'check', reasons: ['jev unavailable'], code };
     const p = r2(pYes(a, 'is_skeleton'));
     const pn = r2(pYes(a, 'explicitly_not_skeleton'));
     const sig = { is_skeleton: p, explicitly_not_skeleton: pn };

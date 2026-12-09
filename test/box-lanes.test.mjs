@@ -7,6 +7,8 @@ import { describe, it, expect } from 'vitest';
 import { laneNames, loadLane, prepareFor, verdictFor } from '../lanes/index.mjs';
 import { ask } from '../ask.mjs';
 import { scoreBackend } from '../replay.mjs';
+import { logDecision, itemSha } from '../decision-log.mjs';
+import { labelFromKey } from '../label.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const BOX_LANES = [
@@ -80,6 +82,80 @@ describe('box lanes', () => {
   });
 });
 
+describe('lane fixes after import', () => {
+  it('charlie: a negated skeleton note is a check without Jev, not yes', async () => {
+    const lane = await loadLane('charlie-skeleton');
+    const fb = (t) => verdictFor(lane, null, prepareFor(lane, t).ctx);
+    expect(fb('Standard steel shell; not a skeleton cab')).toBe('check');
+    expect(fb('Non-skeleton shell')).toBe('check');
+    expect(fb('Skeleton shell, sticks at run minus 0.5')).toBe('yes');
+  });
+
+  // solidcraft-inputs reads the finishes catalog only inside prepare(); decide() needs no file.
+  const sc = async () => (await import('../use-cases/solidcraft-inputs/usecase.mjs')).default;
+  const confident = (cands, pick) => {
+    const a = {};
+    for (const k of ['A', 'B', 'C', 'H', 'drop', 'capacity', 'hatch_side', 'hatch_back']) {
+      const key = pick[k] ?? 'none';
+      a[`num_${k}`] = { probabilities: { [key]: 0.95 } };
+    }
+    for (const k of ['model', 'opening', 'ceiling', 'finish_upper', 'finish_lower', 'finish_tframe']) a[k] = { choice: 'x', confidence: 0.95 };
+    for (const k of ['skeleton', 'emergency_lighting', 'handrail']) a[k] = { noul: 0.05 };
+    a.hatch_location = { choice: 'not_stated', confidence: 0.95 };
+    return a;
+  };
+
+  it('solidcraft-inputs: offers mixed-fraction widths and grouped capacities, not part sizes or money', async () => {
+    const lane = await loadLane('solidcraft-inputs');
+    const { ctx } = prepareFor(lane, 'Cab dimensions\nB2: 80 1/2 in\nCapacity: 2,500 lbs\nHandrail 1 1/2" dia\nPO total $12,500');
+    const values = ctx.cands.map((c) => c.value);
+    expect(values).toContain(80.5);
+    expect(values).toContain(2500);
+    expect(values).not.toContain(80);
+    expect(values).not.toContain(1.5);
+    expect(values).not.toContain(12500);
+  });
+
+  it('solidcraft-inputs: a circled drop wins over Jev, and the conflict is kept', async () => {
+    const uc = await sc();
+    const cands = [{ key: 'n1', value: 88, raw: '88' }, { key: 'n2', value: 60, raw: '60' }, { key: 'n3', value: 96, raw: '96' }, { key: 'n4', value: 4, raw: '4' }];
+    const a = confident(cands, { A: 'n2', B: 'n1', H: 'n3', drop: 'n4' });
+    const out = uc.decide(a, { cands, marks: { drop: ['6'] } });
+    expect(out.inputs.drop).toBe(6);
+    expect(out.conflicts.join(' ')).toMatch(/drop: jev 4 vs survey circled 6/);
+  });
+
+  it('solidcraft-inputs: never complete without width, height and a depth', async () => {
+    const uc = await sc();
+    const cands = [{ key: 'n1', value: 60, raw: '60' }, { key: 'n2', value: 96, raw: '96' }];
+    const out = uc.decide(confident(cands, { A: 'n1', H: 'n2' }), { cands, marks: null });
+    expect(out.verdict).toBe('needs_human');
+    expect(out.needs_human).toContain('B');
+    const ok = [...cands, { key: 'n3', value: 80, raw: '80' }];
+    expect(uc.decide(confident(ok, { A: 'n1', H: 'n2', B: 'n3' }), { cands: ok, marks: null }).needs_human).not.toContain('B');
+  });
+
+  it('keeps structured input through the text log, labels and replay identity', () => {
+    const dir = tmp();
+    const env = { JEV_LOG_DIR: dir, JEV_LOG_TEXT: 'solidcraft-cr' };
+    const input = { text: 'widen the cab', candidates: [{ key: 'c0', text: 'B wall width' }] };
+    const sha = logDecision({ lane: 'solidcraft-cr', text: input.text, input, backend: 'jev', result: null, verdict: 'human', env });
+    const row = JSON.parse(fs.readFileSync(path.join(dir, 'text-log', 'solidcraft-cr.jsonl'), 'utf8'));
+    expect(row.input).toEqual({ candidates: input.candidates });
+    expect(sha).toBe(itemSha(input.text, row.input));
+    // Same text, different candidates: a different item.
+    expect(itemSha('widen the cab', { candidates: [] })).not.toBe(sha);
+    // Text alone keeps its old identity.
+    expect(itemSha('plain', null)).toBe(crypto.createHash('sha256').update('plain').digest('hex'));
+  });
+
+  it('labels by number, so lanes whose labels share a first letter still work', () => {
+    expect(labelFromKey('2', ['tier_1', 'tier_2'])).toBe('tier_2');
+    expect(labelFromKey('t', ['tier_1', 'tier_2'])).toBeNull();
+    expect(labelFromKey('9', ['a'])).toBeNull();
+  });
+});
+
 describe('box jev-ask from this repo', () => {
   it('lists the repo use cases and answers with the fallback when Jev is off', () => {
     const home = tmp();
@@ -94,5 +170,7 @@ describe('box jev-ask from this repo', () => {
     const log = fs.readFileSync(path.join(home, 'shadow-logs', 'leo-sweep.jsonl'), 'utf8');
     expect(log).not.toContain('Fixed the sync');
     expect(log).toContain(crypto.createHash('sha256').update('Fixed the sync, see commit abc1234').digest('hex').slice(0, 16));
+    expect(fs.statSync(path.join(home, 'shadow-logs', 'leo-sweep.jsonl')).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.join(home, 'shadow-logs')).mode & 0o777).toBe(0o700);
   });
 });

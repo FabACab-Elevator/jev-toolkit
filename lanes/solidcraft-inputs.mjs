@@ -4,7 +4,7 @@
  * Critical miss: inputs a person had to fix passed as complete.
  *
  * Reads SolidCraft's finishes catalog at /workspace/solidcraft/qc_gen/catalog/finishes.json
- * when it prepares an item, so it runs only where that catalog exists (the agent box).
+ * when it prepares an item; where that file is missing it offers only its seven built-in finishes.
  */
 import { fromUseCase } from './index.mjs';
 
