@@ -59,7 +59,7 @@ Haiku's probabilities are its own estimate, not a calibrated readout; the replay
 
 **Decision log** (`decision-log.mjs`): each `ask.mjs` call appends to `decisions/<lane>.jsonl` with the input's sha256 and length, never the text. Text is kept only for lanes named in `JEV_LOG_TEXT` (`1` for all, or a comma list), in `text-log/<lane>.jsonl` on this machine. `node ask.mjs --purge-text` drops text older than `JEV_TEXT_RETENTION_DAYS` (default 30); run it from cron. `decisions/`, `text-log/`, `labels/` and `replays/` are gitignored.
 
-**The loop:** turn text logging on for a public lane, let it collect, label 150 or more items with `label.mjs`, then run `replay.mjs` on all three backends. Rows split by a hash of their text, about half each: reword questions using the tune half only, and read only the holdout score. A lane moves from log-only to acting only when a backend passes its bar there.
+**The loop:** turn text logging on for a public lane, let it collect, label 150 or more items with `label.mjs`, then run `replay.mjs` on all three backends. Rows split by a hash of their text, about half each: reword questions using the tune half only, and read only the holdout score. A run with `--all` never passes: it reports NOT QUALIFYING. A lane moves from log-only to acting only when a backend passes its bar there.
 
 ## Optional Claude Code hooks
 

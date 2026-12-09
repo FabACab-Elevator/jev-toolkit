@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { decide, dataGate, isLocalHost, haikuToJevAnswers } from '../backends.mjs';
-import { logDecision, purgeTextLog, textLoggingOn, sha256 } from '../decision-log.mjs';
+import { logDecision, purgeTextLog, textLoggingOn, sha256, withFileLock, appendJsonl } from '../decision-log.mjs';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { loadLane, laneNames } from '../lanes/index.mjs';
 import { ask, parseInput } from '../ask.mjs';
 import { scoreBackend, splitOf, wilson, neutralizeChoices, restoreChoices, formatTable, readLabels } from '../replay.mjs';
-import { pendingRows, labelFromKey } from '../label.mjs';
+import { pendingRows, labelFromKey, inertText } from '../label.mjs';
 import { choice, noul, score } from '../client.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'jev-'));
@@ -188,6 +190,43 @@ describe('decision log', () => {
     expect(left).not.toContain('old private');
   });
 
+  it('purge waits for a held lock, so a row appended during it is kept', async () => {
+    const dir = tmp();
+    const file = path.join(dir, 'text-log', 'l.jsonl');
+    const env = { JEV_LOG_DIR: dir, JEV_LOG_TEXT: '1' };
+    logDecision({ lane: 'l', text: 'old', backend: 'jev', result: null, verdict: 'x', at: '2026-10-01T00:00:00Z', env });
+    fs.mkdirSync(`${file}.lock`);
+    const mod = pathToFileURL(path.resolve(__dirname, '../decision-log.mjs')).href;
+    const code = `import(${JSON.stringify(mod)}).then((m) => console.log(JSON.stringify(m.purgeTextLog({ env: { JEV_LOG_DIR: ${JSON.stringify(dir)} }, now: ${Date.parse('2026-12-05T00:00:00Z')} }))))`;
+    const child = spawn(process.execPath, ['-e', code]);
+    let out = '';
+    child.stdout.on('data', (d) => (out += d));
+    const done = new Promise((resolve) => child.on('close', resolve));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(child.exitCode).toBeNull(); // still waiting on the lock
+    fs.appendFileSync(file, `${JSON.stringify({ at: '2026-12-04T00:00:00Z', lane: 'l', text: 'late' })}\n`);
+    fs.rmSync(`${file}.lock`, { recursive: true });
+    expect(await done).toBe(0);
+    expect(JSON.parse(out)).toEqual({ kept: 1, removed: 1 });
+    const left = fs.readFileSync(file, 'utf8');
+    expect(left).toContain('late');
+    expect(left).not.toContain('"old"');
+    expect(fs.existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  it('clears a stale lock and releases the lock after an append', () => {
+    const dir = tmp();
+    const file = path.join(dir, 'x.jsonl');
+    fs.mkdirSync(`${file}.lock`);
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(`${file}.lock`, old, old);
+    appendJsonl(file, { a: 1 });
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"a":1}\n');
+    expect(fs.existsSync(`${file}.lock`)).toBe(false);
+    expect(() => withFileLock(file, () => { throw new Error('boom'); })).toThrow('boom');
+    expect(fs.existsSync(`${file}.lock`)).toBe(false);
+  });
+
   it('purges text older than the retention window', () => {
     const dir = tmp();
     const env = { JEV_LOG_DIR: dir, JEV_LOG_TEXT: '1' };
@@ -305,6 +344,19 @@ describe('replay', () => {
     expect(r.status).toBe('TOO FEW');
   });
 
+  it('never reports PASS when tune rows are in the scored set (--all)', async () => {
+    const base = await loadLane('danny-relevance');
+    const lane = { ...base, bar: { ...base.bar, minHoldout: 1 } };
+    const { fn } = stubFetch(() => dannyAnswers(2.5));
+    const holdout = { text: 'h', label: 'keep', split: 'holdout' };
+    const tune = { text: 't', label: 'keep', split: 'tune' };
+    const env = { TYPESAFE_API_KEY: 'k' };
+    expect((await scoreBackend({ lane, backend: 'jev', rows: [holdout], env, fetchImpl: fn })).status).toBe('PASS');
+    const mixed = await scoreBackend({ lane, backend: 'jev', rows: [holdout, tune], env, fetchImpl: fn });
+    expect(mixed.tuneRows).toBe(1);
+    expect(mixed.status).toMatch(/^NOT QUALIFYING/);
+  });
+
   it('measures name-swap flips on a lane with a choice question', async () => {
     const lane = {
       name: 't',
@@ -362,5 +414,13 @@ describe('label', () => {
     expect(labelFromKey('x', labels)).toBeNull();
     expect(labelFromKey('dunno', labels)).toBeNull();
     expect(labelFromKey('m', ['maybe', 'mixed'])).toBeNull();
+  });
+
+  it('shows terminal controls in captured text as visible codes', () => {
+    const spoof = 'real text\u001b[2K\rfake text\u0008\u202egnp.exe\u0007';
+    const shown = inertText(spoof);
+    expect(shown).toBe('real text\\x1b[2K\\x0dfake text\\x08\\u{202e}gnp.exe\\x07');
+    expect(shown).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e]/);
+    expect(inertText('line one\n\tline two')).toBe('line one\n\tline two');
   });
 });
