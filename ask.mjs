@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { decide, dataGate, BACKENDS } from './backends.mjs';
 import { logDecision, purgeTextLog } from './decision-log.mjs';
-import { laneNames, loadLane } from './lanes/index.mjs';
+import { laneNames, loadLane, prepareFor, verdictFor } from './lanes/index.mjs';
 
 function argValue(args, flag) {
   const i = args.indexOf(flag);
@@ -37,18 +37,34 @@ export function parseInput(raw) {
   return s;
 }
 
-export async function ask({ lane, text, backend, env = process.env, fetchImpl, anthropic }) {
+/** The whole item: { text, ...extra } from a JSON object (extra fields reach the lane's prepare), else { text }. */
+export function parseInputObject(raw) {
+  const s = String(raw).trim();
+  if (s.startsWith('{')) {
+    try {
+      const j = JSON.parse(s);
+      if (j && typeof j === 'object' && typeof j.text === 'string') return j;
+    } catch {
+      /* plain text */
+    }
+  }
+  return { text: s };
+}
+
+export async function ask({ lane, text, input = { text }, backend, env = process.env, fetchImpl, anthropic }) {
+  text = input.text;
+  const { state, questions, ctx } = prepareFor(lane, input);
   const result = await decide({
     backend,
     dataClass: lane.data,
-    state: text,
-    questions: lane.questions(),
+    state,
+    questions,
     tag: lane.name,
     env,
     fetchImpl,
     anthropic,
   });
-  const verdict = result ? lane.verdict(result.answers) : lane.fallback;
+  const verdict = verdictFor(lane, result ? result.answers : null, ctx);
   const sha = logDecision({ lane: lane.name, text, backend, result, verdict, env });
   return {
     lane: lane.name,
@@ -90,8 +106,8 @@ async function main() {
     process.exit(2);
   }
   const lane = await loadLane(name);
-  const text = parseInput(fs.readFileSync(0, 'utf8'));
-  console.log(JSON.stringify(await ask({ lane, text, backend })));
+  const input = parseInputObject(fs.readFileSync(0, 'utf8'));
+  console.log(JSON.stringify(await ask({ lane, input, backend })));
 }
 
 if (import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1] || '.')).href) {

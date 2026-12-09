@@ -7,7 +7,7 @@ import { decide, dataGate, isLocalHost, haikuToJevAnswers } from '../backends.mj
 import { logDecision, purgeTextLog, textLoggingOn, sha256, withFileLock, appendJsonl } from '../decision-log.mjs';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { loadLane, laneNames } from '../lanes/index.mjs';
+import { loadLane, laneNames, prepareFor, verdictFor } from '../lanes/index.mjs';
 import { ask, parseInput } from '../ask.mjs';
 import { scoreBackend, splitOf, wilson, neutralizeChoices, restoreChoices, formatTable, readLabels } from '../replay.mjs';
 import { pendingRows, labelFromKey, inertText } from '../label.mjs';
@@ -249,12 +249,23 @@ describe('danny-relevance lane', async () => {
   });
 
   it('applies the spec thresholds', () => {
+    // The box's live thresholds (use-cases/danny-relevance/usecase.mjs): keep 2.0, maybe 1.5
+    // since the 2026-10-24 shadow tuning (the vault spec's 1.3 is older).
     expect(lane.verdict(dannyAnswers(2.0))).toBe('keep');
-    expect(lane.verdict(dannyAnswers(1.3))).toBe('maybe');
-    expect(lane.verdict(dannyAnswers(1.29))).toBe('drop');
+    expect(lane.verdict(dannyAnswers(1.5))).toBe('maybe');
+    expect(lane.verdict(dannyAnswers(1.49))).toBe('drop');
     expect(lane.verdict(dannyAnswers(2.5, 0.7))).toBe('maybe');
     expect(lane.verdict(dannyAnswers(0.5, 0, 0.6))).toBe('maybe');
-    expect(lane.verdict({})).toBe('maybe');
+    // No answers at all is the fallback; an answer with no relevance score counts as drop, as on the box.
+    expect(verdictFor(lane, null)).toBe('maybe');
+    expect(lane.verdict({})).toBe('drop');
+  });
+
+  it('asks the box lane its exact questions about a structured state', () => {
+    const { state, questions } = prepareFor(lane, 'Claude Code ships hooks');
+    expect(state.news_item).toBe('Claude Code ships hooks');
+    expect(state.reader).toMatch(/Kevan Pratt/);
+    expect(Object.keys(questions)).toEqual(['relevance', 'hype_or_promo', 'security_or_breaking']);
   });
 
   it('rejects unknown or unsafe lane names', async () => {
@@ -322,7 +333,8 @@ describe('replay', () => {
       { text: 'c', label: 'keep' },
     ];
     const rel = { a: 2.5, b: 0.2, c: 0.1 };
-    const { fn } = stubFetch((body) => dannyAnswers(rel[body.state]));
+    // The box lane sends a structured state; the item is its news_item.
+    const { fn } = stubFetch((body) => dannyAnswers(rel[body.state.news_item]));
     const r = await scoreBackend({ lane, backend: 'jev', rows, env: { TYPESAFE_API_KEY: 'k' }, fetchImpl: fn });
     expect(r.n).toBe(3);
     expect(r.agreement).toBeCloseTo(2 / 3);

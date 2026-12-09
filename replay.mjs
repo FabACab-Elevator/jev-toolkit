@@ -26,7 +26,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decide, dataGate, BACKENDS } from './backends.mjs';
 import { logDir, sha256 } from './decision-log.mjs';
-import { loadLane } from './lanes/index.mjs';
+import { loadLane, prepareFor } from './lanes/index.mjs';
 
 
 export function splitOf(row) {
@@ -106,12 +106,19 @@ export async function scoreBackend({ lane, backend, rows, env = process.env, fet
   if (!gate.allowed) return { backend, skipped: gate.reason };
   if (!rows.length) return { backend, skipped: 'no rows to score' };
 
-  const ask = (questions) => (row) =>
-    decide({ backend, dataClass: lane.data, state: row.text, questions, tag: `replay:${lane.name}`, env, fetchImpl, anthropic, timeoutMs: 10000 });
+  // Each row gets its own state and questions (a box lane builds them from the item).
+  const prepared = rows.map((row) => prepareFor(lane, row.input ?? { text: row.text }));
+  const neutral = prepared.map((p) => (invariance ? neutralizeChoices(p.questions) : { changed: false }));
+  const ask = (pick) => (row, i) => {
+    const questions = pick(i);
+    if (!questions) return null;
+    return decide({ backend, dataClass: lane.data, state: prepared[i].state, questions, tag: `replay:${lane.name}`, env, fetchImpl, anthropic, timeoutMs: 10000 });
+  };
 
-  const base = await pool(rows, concurrency, ask(lane.questions()));
-  const neutral = invariance ? neutralizeChoices(lane.questions()) : { changed: false };
-  const renamed = neutral.changed ? await pool(rows, concurrency, ask(neutral.questions)) : null;
+  const base = await pool(rows, concurrency, ask((i) => prepared[i].questions));
+  const renamed = neutral.some((x) => x.changed)
+    ? await pool(rows, concurrency, ask((i) => (neutral[i].changed ? neutral[i].questions : null)))
+    : null;
 
   let answered = 0;
   let agree = 0;
@@ -127,7 +134,7 @@ export async function scoreBackend({ lane, backend, rows, env = process.env, fet
 
   rows.forEach((row, i) => {
     const r = base[i];
-    const predicted = r ? lane.verdict(r.answers) : null;
+    const predicted = r ? lane.verdict(r.answers, prepared[i].ctx) : null;
     perRow.push({ sha256: sha256(row.text), label: row.label, predicted });
     if (!r) return;
     answered++;
@@ -146,7 +153,7 @@ export async function scoreBackend({ lane, backend, rows, env = process.env, fet
     }
     if (renamed?.[i]) {
       flipN++;
-      if (lane.verdict(restoreChoices(renamed[i].answers, neutral.back)) !== predicted) flips++;
+      if (lane.verdict(restoreChoices(renamed[i].answers, neutral[i].back), prepared[i].ctx) !== predicted) flips++;
       cost += renamed[i].costUsd || 0;
     }
   });

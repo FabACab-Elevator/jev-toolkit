@@ -43,7 +43,11 @@ Every question and threshold lives in `questions.mjs`. Decisions are logged to `
 
 ## Lanes, backends and the replay harness
 
-A **lane** is one decision the fleet makes over and over, written once in `lanes/<name>.mjs`: its data class (`public` or `private`), its typed questions, the code that turns answers into a verdict, the miss that matters most, and the **bar** it must pass before anything acts on it. `lanes/danny-relevance.mjs` is the first one. Its thresholds come from the vault spec; its question wording is a reconstruction, because the live wording sits in the box's `jev-ask` config, not in this repo. Copy the box's wording in before comparing a replay with the live shadow logs.
+A **lane** is one decision the fleet makes over and over, written once in `lanes/<name>.mjs`: its data class (`public` or `private`), its typed questions, the code that turns answers into a verdict, the miss that matters most, and the **bar** it must pass before anything acts on it. All 11 of the box's lanes are here. Each `lanes/<name>.mjs` wraps the box's own use case in `use-cases/<name>/usecase.mjs` (`fromUseCase` in `lanes/index.mjs`), so `ask`, `label` and `replay` run the exact wording and thresholds the box runs, and a replay compares straight with the box's shadow logs. Only `danny-relevance` and `joey-relevance` are public; the other nine are private, so the `jev` backend never sees them here. `solidcraft-inputs` reads SolidCraft's finishes catalog at `/workspace/solidcraft/qc_gen/catalog/finishes.json` and runs only where that file exists.
+
+## The box's jev-ask
+
+`use-cases/`, `lib/` and `bin/jev-ask` are the agent box's shadow-mode `jev-ask`, imported byte for byte on 2026-12-09 ([BOX-EXPORT.md](BOX-EXPORT.md) has every file's box path and sha256). This repo is now their source. In this repo `lib/jev-ask.mjs` reads lanes from `use-cases/` and the client from `client.mjs`; shadow logs stay in `$JEV_HOME/shadow-logs` (default `~/jev/shadow-logs`). The box still runs its own copies until someone points its `~/.local/bin/jev-ask` at this repo's `bin/jev-ask` from a `~/jev/jev-toolkit` checkout. Change a lane here, by PR, and never on the box.
 
 **Backends** (`backends.mjs`) all take the same questions and return Jev-shaped answers:
 
