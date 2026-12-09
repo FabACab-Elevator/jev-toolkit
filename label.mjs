@@ -46,11 +46,12 @@ export function pendingRows(textRows, labeledShas) {
   return out;
 }
 
-/** An exact label, or a single letter that starts exactly one label. */
+/** An exact label, its number in the list (1-based), or a single letter that starts exactly one label. */
 export function labelFromKey(key, labels) {
   const k = String(key).trim().toLowerCase();
   if (!k) return null;
   if (labels.includes(k)) return k;
+  if (/^\d+$/.test(k)) return labels[Number(k) - 1] ?? null;
   if (k.length !== 1) return null;
   const hits = labels.filter((l) => l[0] === k);
   return hits.length === 1 ? hits[0] : null;
@@ -87,11 +88,13 @@ async function main() {
     console.log(`Nothing to label in ${textFile}. Is JEV_LOG_TEXT on for ${lane.name}?`);
     return;
   }
-  const keys = lane.labels.map((l) => `${l[0]}=${l}`).join(' ');
+  const keys = lane.labels.map((l, i) => `${i + 1}=${l}`).join(' ');
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   let done = 0;
   for (const row of todo) {
-    console.log(`\n--- ${done + 1}/${todo.length} ---\n${inertText(row.text)}\n`);
+    // The verdict can depend on these fields (CR candidates, a cluster menu), so show their values.
+    const extra = row.input ? `\n${inertText(JSON.stringify(row.input, null, 2))}` : '';
+    console.log(`\n--- ${done + 1}/${todo.length} ---\n${inertText(row.text)}${extra}\n`);
     const ans = await rl.question(`${keys}  (enter skips, q quits) > `);
     if (ans.trim().toLowerCase() === 'q') break;
     const label = labelFromKey(ans, lane.labels);
@@ -100,7 +103,7 @@ async function main() {
       continue;
     }
     const at = new Date().toISOString();
-    appendJsonl(labelFile, { at, data: lane.data ?? 'private', sha256: row.sha256, text: row.text, label });
+    appendJsonl(labelFile, { at, data: lane.data ?? 'private', sha256: row.sha256, text: row.text, ...(row.input ? { input: row.input } : {}), label });
     done++;
   }
   rl.close();

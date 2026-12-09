@@ -82,9 +82,27 @@ function append(file, row) {
   }
 }
 
-/** Log one decision; keeps the text only when the lane's flag is on. */
-export function logDecision({ lane, text, backend, result, verdict, at = new Date().toISOString(), env = process.env }) {
-  const hash = sha256(text);
+/**
+ * The item's fields beyond its text (ainsley's menu, survey marks, CR candidates), or null.
+ * A lane that builds its questions from them can't be replayed without them.
+ */
+export function inputExtras(input) {
+  if (!input || typeof input !== 'object') return null;
+  const { text, ...rest } = input;
+  return Object.keys(rest).length ? rest : null;
+}
+
+/** Item identity: the text's sha256, or of text plus extras when there are any. */
+export function itemSha(text, extras) {
+  if (!extras) return sha256(text);
+  const sorted = Object.fromEntries(Object.keys(extras).sort().map((k) => [k, extras[k]]));
+  return sha256(JSON.stringify({ text: String(text), extras: sorted }));
+}
+
+/** Log one decision; keeps the text (and any extra input fields) only when the lane's flag is on. */
+export function logDecision({ lane, text, input, backend, result, verdict, at = new Date().toISOString(), env = process.env }) {
+  const extras = inputExtras(input);
+  const hash = itemSha(text, extras);
   const dir = logDir(env);
   append(path.join(dir, 'decisions', `${lane}.jsonl`), {
     at,
@@ -100,7 +118,7 @@ export function logDecision({ lane, text, backend, result, verdict, at = new Dat
     error: result ? undefined : 'no answer (gated, unconfigured or failed)',
   });
   if (textLoggingOn(lane, env)) {
-    append(path.join(dir, 'text-log', `${lane}.jsonl`), { at, lane, sha256: hash, text: String(text) });
+    append(path.join(dir, 'text-log', `${lane}.jsonl`), { at, lane, sha256: hash, text: String(text), ...(extras ? { input: extras } : {}) });
   }
   return hash;
 }

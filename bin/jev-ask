@@ -1,0 +1,4 @@
+#!/bin/sh
+# Shadow-mode Jev judgments for Kevan's bots. Runs this repo's lib/jev-ask.mjs from the box's
+# ~/jev/jev-toolkit checkout; lanes live in its use-cases/. Install: copy to ~/.local/bin/jev-ask.
+exec "$HOME/.local/node22/bin/node" "$HOME/jev/jev-toolkit/lib/jev-ask.mjs" "$@"
