@@ -92,7 +92,8 @@ async function main() {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   let done = 0;
   for (const row of todo) {
-    const extra = row.input ? `\n(with ${Object.keys(row.input).join(', ')})` : '';
+    // The verdict can depend on these fields (CR candidates, a cluster menu), so show their values.
+    const extra = row.input ? `\n${inertText(JSON.stringify(row.input, null, 2))}` : '';
     console.log(`\n--- ${done + 1}/${todo.length} ---\n${inertText(row.text)}${extra}\n`);
     const ans = await rl.question(`${keys}  (enter skips, q quits) > `);
     if (ans.trim().toLowerCase() === 'q') break;

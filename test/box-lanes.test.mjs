@@ -116,6 +116,25 @@ describe('lane fixes after import', () => {
     expect(values).not.toContain(12500);
   });
 
+  it('solidcraft-inputs: feet with mixed inches is one number', async () => {
+    const lane = await loadLane('solidcraft-inputs');
+    for (const [t, want] of [[`B2: 6' 10 1/2"`, 82.5], [`B2: 6' 8 1/2"`, 80.5]]) {
+      const values = prepareFor(lane, t).ctx.cands.map((c) => c.value);
+      expect(values).toContain(want);
+      expect(values).not.toContain(72);
+      expect(values).not.toContain(10.5);
+    }
+  });
+
+  it('solidcraft-inputs: small fractions count for a drop or hatch offset, label above or below', async () => {
+    const lane = await loadLane('solidcraft-inputs');
+    const vals = (t) => prepareFor(lane, t).ctx.cands.map((c) => c.value);
+    expect(vals('4 1/2 in\nCeiling Drop')).toContain(4.5);
+    expect(vals('Ceiling Drop\n4 1/2 in')).toContain(4.5);
+    expect(vals('Hatch offset from back wall: 4 1/2 in')).toContain(4.5);
+    expect(vals('Handrail 1 1/2" dia')).not.toContain(1.5);
+  });
+
   it('solidcraft-inputs: a circled drop wins over Jev, and the conflict is kept', async () => {
     const uc = await sc();
     const cands = [{ key: 'n1', value: 88, raw: '88' }, { key: 'n2', value: 60, raw: '60' }, { key: 'n3', value: 96, raw: '96' }, { key: 'n4', value: 4, raw: '4' }];

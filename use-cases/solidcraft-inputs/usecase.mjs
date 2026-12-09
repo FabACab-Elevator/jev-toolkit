@@ -80,7 +80,10 @@ const NOISE_SPAN_RES = [
   /\b\d+\s*x\s*\d+(?:\.\d+)?\s*["”]?/gi, // "x 2"" bar / size pairs
 ];
 
-const MEASURE_RE = /\b(?:in|inches|lbs?|pounds)\b|["”]/i;
+const MEASURE_RE = /\b(?:in|inches|lbs?|pounds)\b|["”″'′]/i;
+const FEET_MIXED_RE = /\b(\d{1,2})\s*['′]\s*-?\s*(\d{1,2})\s+(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*(?:"|”|″|in\b|inches))?/g;
+const SMALL_FIELD_RE = /\b(?:drop|gap|hatch)\b|from\s+(?:side|back)\s+wall/i;
+const PART_SIZE_RE = /\b(?:handrail|rail|bar|board|tube|dia(?:meter)?|thick(?:ness)?|gauge|ga)\b/i;
 const MIXED_FRACTION_RE = /\b(\d{1,3})\s+(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*(?:"|”|in\b|inches))?/g;
 const GROUPED_LBS_RE = /\b(\d{1,2},\d{3})\s*(?:lbs?\b|#|pounds\b)/gi;
 
@@ -95,9 +98,16 @@ function findCandidates(text) {
     const exact = [];
     let masked = line;
     if (LABEL_RE.test(line) || MEASURE_RE.test(line)) {
+      // Feet and mixed inches first ("6' 10 1/2\""), as one number, so the inch part isn't read alone.
+      masked = masked.replace(FEET_MIXED_RE, (s, ft, inch, num, den) => {
+        if (Number(den) > 0 && Number(num) < Number(den)) exact.push({ val: Number(ft) * 12 + Number(inch) + Number(num) / Number(den), s: s.trim() });
+        return ' '.repeat(s.length);
+      });
+      // Cab dimensions run 10 in and up. A smaller mixed fraction counts only for a drop, gap or hatch
+      // offset named on its line or the survey label just above or below it, and never on a part-size line.
+      const smallOk = SMALL_FIELD_RE.test([lines[li - 1] || '', line, lines[li + 1] || ''].join('\n')) && !PART_SIZE_RE.test(line);
       masked = masked.replace(MIXED_FRACTION_RE, (s, whole, num, den) => {
-        // Cab dimensions run 10 in and up; a small mixed fraction is a part size ("1 1/2" handrail) unless it's a drop or gap.
-        const big = Number(whole) >= 10 || /\b(?:drop|gap)\b/i.test(line);
+        const big = Number(whole) >= 10 || smallOk;
         if (big && Number(den) > 0 && Number(num) < Number(den)) exact.push({ val: Number(whole) + Number(num) / Number(den), s: s.trim() });
         return ' '.repeat(s.length);
       });
