@@ -1,0 +1,3 @@
+#!/bin/sh
+# Shadow-mode Jev judgments for Kevan's bots. See ~/jev/README-use-cases.md
+exec "$HOME/.local/node22/bin/node" "$HOME/jev/lib/jev-ask.mjs" "$@"

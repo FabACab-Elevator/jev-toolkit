@@ -1,0 +1,15 @@
+{
+  "_doc": "Default cluster/theme menu for unclustered vault pages, condensed from the latest vault audit clusters (run 32) and vault folders. Pass {\"options\": {...}} on stdin to use the current audit's real cluster labels instead.",
+  "fabacab_ops_sops": "FabACab operations: production SOPs, QC workflows, corrective actions, scheduling and planning (20-areas/fabacab-ops).",
+  "fabtech_conference": "Shop-floor AI, robotics, welding and Fabtech conference notes (30-resources/wiki/fabtech-2025).",
+  "manufacturing_methods": "Manufacturing methods and competitive signals, laser welding, sheet goods, MRL products.",
+  "donna_agent_infra": "Donna and agent infrastructure: memory loops, durability, evals, security hardening, persistence (10-projects/donna).",
+  "fleet_architecture": "West Wing fleet architecture, agent craft, delegation, retirements, Grok Bot and Cursor operating guides.",
+  "ai_strategy_rollout": "Company AI strategy and rollout as an operating-model and workforce change.",
+  "jolted_erp_cad": "Jolted ERP, master project record, drawing extraction, CAD assets, survey templates, completed-projects database.",
+  "vault_doctrine": "Vault architecture and doctrine: linking practice, markdown brain, galaxy notes, foundational principles.",
+  "leadership_wisdom": "Leadership, supervisory development, wisdom and corporate policy.",
+  "personal_trading": "Personal trading, BTC strategies, prediction markets (keep compartmentalized from FabACab).",
+  "sales_crm": "Sales, CRM and customer-facing AI integration.",
+  "no_fit": "None of these themes fits; leave unclustered or start a new theme."
+}
