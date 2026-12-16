@@ -97,7 +97,7 @@ async function main() {
   }
   const name = args.find((a) => !a.startsWith('--') && a !== argValue(args, '--backend'));
   if (!name) {
-    console.error('usage: node ask.mjs <lane> [--backend jev|clef|haiku] < item.txt');
+    console.error('usage: node ask.mjs <lane> [--backend jev|clef|haiku|gemini] < item.txt');
     process.exit(2);
   }
   const backend = argValue(args, '--backend') || process.env.JEV_BACKEND || 'jev';

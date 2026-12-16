@@ -1,15 +1,15 @@
 // @vitest-environment node
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { decide, dataGate, isLocalHost, haikuToJevAnswers } from '../backends.mjs';
+import { decide, dataGate, isLocalHost, haikuToJevAnswers, geminiToJevAnswers, toGeminiQuestions, retryWait } from '../backends.mjs';
 import { logDecision, purgeTextLog, textLoggingOn, sha256, withFileLock, appendJsonl } from '../decision-log.mjs';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { loadLane, laneNames, prepareFor, verdictFor } from '../lanes/index.mjs';
 import { ask, parseInput } from '../ask.mjs';
-import { scoreBackend, splitOf, wilson, neutralizeChoices, restoreChoices, formatTable, readLabels } from '../replay.mjs';
+import { scoreBackend, splitOf, wilson, neutralizeChoices, restoreChoices, formatTable, readLabels, calibrationBands, coverageAtBar, mcnemar, formatCalibration, formatPaired, rowConfidence } from '../replay.mjs';
 import { pendingRows, labelFromKey, inertText } from '../label.mjs';
 import { choice, noul, score } from '../client.mjs';
 
@@ -342,7 +342,7 @@ describe('replay', () => {
     expect(r.invarianceFlipRate).toBeNull();
     expect(r.brier).toBeGreaterThan(0);
     expect(r.status).toBe('TOO FEW');
-    expect(r.rows[0]).toEqual({ sha256: sha256('a'), label: 'keep', predicted: 'keep' });
+    expect(r.rows[0]).toEqual({ sha256: sha256('a'), label: 'keep', predicted: 'keep', confidence: 0.7, critical: false });
     expect(JSON.stringify(r)).not.toContain('"text"');
     expect(formatTable(lane, [r, { backend: 'clef', skipped: 'CLEF_BASE_URL is not set' }])).toMatch(/\| jev \| 3 \| 66\.7%.*TOO FEW \|[\s\S]*skipped: CLEF_BASE_URL/);
   });
@@ -434,5 +434,283 @@ describe('label', () => {
     expect(shown).toBe('real text\\x1b[2K\\x0dfake text\\x08\\u{202e}gnp.exe\\x07');
     expect(shown).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e]/);
     expect(inertText('line one\n\tline two')).toBe('line one\n\tline two');
+  });
+});
+
+describe('gemini backend', () => {
+  const env = { GEMINI_API_KEY: 'g', GEMINI_PUBLIC_OK: '1' };
+
+  /** Fake Decisions API: answers built by `answerFor(body)`, statuses served in order first. */
+  function geminiFetch(answerFor, statuses = [], calls = []) {
+    return {
+      calls,
+      fn: async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ url, init, body });
+        const status = statuses.length ? statuses.shift() : 200;
+        return {
+          ok: status >= 200 && status < 300,
+          status,
+          headers: { get: (h) => (h === 'retry-after' ? '0' : null) },
+          json: async () => ({ answers: answerFor(body), usage: { total_input_tokens: 2000, total_output_tokens: 0 } }),
+        };
+      },
+    };
+  }
+
+  it('sees public text only, needs a key, and stays off until GEMINI_PUBLIC_OK=1', () => {
+    expect(dataGate('gemini', 'public', env).allowed).toBe(true);
+    expect(dataGate('gemini', 'private', env).allowed).toBe(false);
+    expect(dataGate('gemini', undefined, env).allowed).toBe(false);
+    expect(dataGate('gemini', 'public', { GEMINI_API_KEY: 'g' })).toMatchObject({ allowed: false, reason: expect.stringMatching(/GEMINI_PUBLIC_OK/) });
+    expect(dataGate('gemini', 'public', { GEMINI_PUBLIC_OK: '1' })).toMatchObject({ allowed: false, reason: expect.stringMatching(/GEMINI_API_KEY/) });
+  });
+
+  it('never calls Google for a private lane', async () => {
+    const { fn, calls } = geminiFetch(() => ({}));
+    const out = await decide({ backend: 'gemini', dataClass: 'private', state: 'customer text', questions: {}, env, fetchImpl: fn });
+    expect(out).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it('posts the typed questions to /v1beta/decisions with the key header and returns Jev-shaped answers', async () => {
+    const questions = {
+      relevance: score('How relevant?', ['none', 'low', 'some', 'high']),
+      kind: choice('Which kind?', { tool: 'a tool', news: 'news' }),
+      hype: noul('Is it hype?'),
+    };
+    const { fn, calls } = geminiFetch(() => ({
+      relevance: { type: 'score', score: 3, confidence: 0.5, probabilities: { 0: 0.1, 1: 0.1, 2: 0.3, 3: 0.5 }, legend: ['none', 'low', 'some', 'high'] },
+      kind: { type: 'choice', choice: 'tool', confidence: 0.8, probabilities: { tool: 0.8, news: 0.2 } },
+      hype: { type: 'noul', noul: 0.2, confidence: 0.8 },
+    }));
+    const out = await decide({ backend: 'gemini', dataClass: 'public', state: { news_item: 'x' }, questions, env, fetchImpl: fn });
+    expect(calls[0].url).toBe('https://generativelanguage.googleapis.com/v1beta/decisions');
+    expect(calls[0].init.headers['x-goog-api-key']).toBe('g');
+    expect(calls[0].body).toMatchObject({ model: 'gemini-decision-2', input: '{"news_item":"x"}' });
+    expect(Object.keys(calls[0].body.questions)).toEqual(['relevance', 'kind', 'hype']);
+    expect(out.backend).toBe('gemini');
+    // Score reads as the expected level, the way lane thresholds read Jev's score.
+    expect(out.answers.relevance.score).toBeCloseTo(2.2);
+    expect(out.answers.relevance.reportedScore).toBe(3);
+    expect(out.answers.kind).toMatchObject({ choice: 'tool', confidence: 0.8 });
+    expect(out.answers.hype).toEqual({ noul: 0.2 });
+    expect(out.costUsd).toBeCloseTo((2000 * 0.1) / 1e6);
+  });
+
+  it('retries a 429 or 5xx at most twice, then gives up; a 400 fails at once', async () => {
+    const q = { hype: noul('Is it hype?') };
+    const ok = geminiFetch(() => ({ hype: { noul: 0.9 } }), [429, 503]);
+    expect((await decide({ backend: 'gemini', dataClass: 'public', state: 'x', questions: q, env, fetchImpl: ok.fn })).answers.hype.noul).toBe(0.9);
+    expect(ok.calls).toHaveLength(3);
+    const down = geminiFetch(() => ({}), [500, 500, 500]);
+    expect(await decide({ backend: 'gemini', dataClass: 'public', state: 'x', questions: q, env, fetchImpl: down.fn })).toBeNull();
+    expect(down.calls).toHaveLength(3);
+    const bad = geminiFetch(() => ({}), [400]);
+    expect(await decide({ backend: 'gemini', dataClass: 'public', state: 'x', questions: q, env, fetchImpl: bad.fn })).toBeNull();
+    expect(bad.calls).toHaveLength(1);
+  });
+
+  it('folds a non-Gemini noul criteria into the instructions and keeps Gemini-shaped ones', () => {
+    const out = toGeminiQuestions({
+      a: { type: 'noul', instructions: 'Is it signed?', criteria: 'Signed means a visible signature.' },
+      b: { type: 'noul', instructions: 'Is it signed?', criteria: { true_description: 'signed', false_description: 'not' } },
+    });
+    expect(out.a).toEqual({ type: 'noul', instructions: 'Is it signed?\nSigned means a visible signature.' });
+    expect(out.b.criteria).toEqual({ true_description: 'signed', false_description: 'not' });
+  });
+
+  it('drops answers it cannot read instead of guessing', () => {
+    const q = { a: noul('a'), b: choice('b', { x: '', y: '' }), c: score('c', ['lo', 'hi']) };
+    expect(geminiToJevAnswers(q, { a: { noul: 'n/a' }, b: {}, c: { score: 'n/a' } })).toEqual({});
+    expect(geminiToJevAnswers(q, { c: { score: 1, confidence: 0.6 } }).c.score).toBe(1);
+  });
+});
+
+describe('gemini backend, unreadable and slow answers', () => {
+  const env = { GEMINI_API_KEY: 'g', GEMINI_PUBLIC_OK: '1' };
+  const reply = (answers) => async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ answers, usage: { total_input_tokens: 10 } }) });
+  const levels = ['none', 'low', 'some', 'high'];
+
+  it('falls back (null) when any asked question comes back unreadable', async () => {
+    const q = { relevance: score('How relevant?', levels), hype: noul('Hype?') };
+    const nullNoul = reply({ relevance: { score: 2, probabilities: { 0: 0, 1: 0, 2: 1, 3: 0 } }, hype: { noul: null } });
+    expect(await decide({ backend: 'gemini', dataClass: 'public', state: 'x', questions: q, env, fetchImpl: nullNoul })).toBeNull();
+    const nullScore = reply({ relevance: { score: null, probabilities: {} }, hype: { noul: 0.1 } });
+    expect(await decide({ backend: 'gemini', dataClass: 'public', state: 'x', questions: q, env, fetchImpl: nullScore })).toBeNull();
+    const missing = reply({ hype: { noul: 0.1 } });
+    expect(await decide({ backend: 'gemini', dataClass: 'public', state: 'x', questions: q, env, fetchImpl: missing })).toBeNull();
+  });
+
+  it('normalizes score probabilities and reads levels keyed by their text', () => {
+    const q = { r: score('r', levels) };
+    expect(geminiToJevAnswers(q, { r: { score: 3, probabilities: { 0: 0.05, 1: 0.1, 2: 0.3, 3: 0.45 } } }).r.score).toBeCloseTo((0.1 + 0.6 + 1.35) / 0.9);
+    expect(geminiToJevAnswers(q, { r: { score: 'high', probabilities: { none: 0.1, low: 0.1, some: 0.2, high: 0.6 } } }).r.score).toBeCloseTo(2.3);
+    expect(geminiToJevAnswers(q, { r: { score: 'some' } }).r.score).toBe(2);
+    expect(geminiToJevAnswers(q, { r: { score: '' } })).toEqual({});
+  });
+
+  it('gives a score-only answer no probabilities, so it counts for agreement but not Brier or bands', async () => {
+    const q = { r: score('r', levels) };
+    const a = geminiToJevAnswers(q, { r: { score: 2 } });
+    expect(a.r).toMatchObject({ score: 2, probabilities: null });
+    const lane = await loadLane('danny-relevance');
+    const answers = { relevance: a.r, hype_or_promo: { noul: 0 }, security_or_breaking: { noul: 0 } };
+    expect(lane.verdict(answers, {})).toBe('keep');
+    expect(lane.labelProbabilities(answers)).toBeNull();
+    expect(rowConfidence(lane, answers, {}, 'keep')).toBeNull();
+  });
+
+  it('waits for Retry-After in seconds or as a date, else backs off', () => {
+    const res = (h) => new Response(null, { status: 429, headers: h == null ? {} : { 'retry-after': h } });
+    expect(retryWait(res(null), 0)).toBe(250);
+    expect(retryWait(res(null), 1)).toBe(500);
+    expect(retryWait(res(''), 0)).toBe(250);
+    expect(retryWait(res('2'), 0)).toBe(2000);
+    expect(retryWait(res('60'), 0)).toBe(5000);
+    const now = Date.parse('Wed, 16 Dec 2026 13:00:00 GMT');
+    expect(retryWait(res('Wed, 16 Dec 2026 13:00:03 GMT'), 0, now)).toBe(3000);
+    expect(retryWait(res('Wed, 16 Dec 2026 12:59:00 GMT'), 0, now)).toBe(0);
+    expect(retryWait(res('soon'), 1)).toBe(500);
+    expect(retryWait(null, 0)).toBe(250);
+  });
+
+  it('drops a choice that is not one of the options', () => {
+    expect(geminiToJevAnswers({ k: choice('k', { a: '', b: '' }) }, { k: { choice: 'z', confidence: 0.9 } })).toEqual({});
+  });
+
+  it('aborts a stalled body, retries with a wait, and falls back after three tries', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const stalled = async (url, init) => {
+        calls++;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: () =>
+            new Promise((_, reject) =>
+              init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))),
+            ),
+        };
+      };
+      const pending = decide({ backend: 'gemini', dataClass: 'public', state: 'x', questions: { h: noul('h') }, env, fetchImpl: stalled, timeoutMs: 100 });
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(await pending).toBeNull();
+      expect(calls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('replay confidence bands', () => {
+  const row = (label, predicted, confidence, critical = false) => ({ label, predicted, confidence, critical });
+
+  it('reads a row confidence from the lane, else from its label probabilities', () => {
+    expect(rowConfidence({ labelProbabilities: () => ({ keep: 0.7, drop: 0.3 }) }, {}, {}, 'keep')).toBe(0.7);
+    expect(rowConfidence({ confidence: () => 0.42, labelProbabilities: () => ({ keep: 0.7 }) }, {}, {}, 'keep')).toBe(0.42);
+    expect(rowConfidence({}, {}, {}, 'keep')).toBeNull();
+  });
+
+  it('builds a reliability table and the expected calibration error', () => {
+    const rows = [row('k', 'k', 0.95), row('k', 'd', 0.97), row('k', 'k', 0.55), row('d', 'd', 0.52), row('k', null, null)];
+    const c = calibrationBands(rows);
+    expect(c.rows).toBe(4);
+    const top = c.bands.find((b) => b.lo === 0.95);
+    expect(top.n).toBe(2);
+    expect(top.accuracy).toBe(0.5);
+    expect(top.gap).toBeCloseTo(0.5 - 0.96);
+    const low = c.bands.find((b) => b.lo === 0.5);
+    expect(low.accuracy).toBe(1);
+    // ECE = 2/4 * |0.5 - 0.96| + 2/4 * |1 - 0.535|
+    expect(c.ece).toBeCloseTo(0.5 * 0.46 + 0.5 * 0.465);
+    expect(calibrationBands([row('k', 'k', null)])).toBeNull();
+  });
+
+  it('puts a confidence of exactly 1 in the top band', () => {
+    const c = calibrationBands([row('k', 'k', 1)]);
+    expect(c.bands.at(-1).n).toBe(1);
+  });
+
+  it('finds the largest confident set that holds the bar, counting every row in the base', () => {
+    const rows = [row('k', 'k', 0.99), row('k', 'k', 0.9), row('d', 'd', 0.8), row('k', 'd', 0.7, true), row('k', 'k', 0.6), row('k', null, null)];
+    const c = coverageAtBar(rows, { minAgreement: 0.95, maxCriticalMisses: 0 });
+    expect(c.covered).toBe(3);
+    expect(c.threshold).toBe(0.8);
+    expect(c.coverage).toBeCloseTo(3 / 6);
+    // A looser bar lets the miss in, but the critical-miss limit still stops it.
+    expect(coverageAtBar(rows, { minAgreement: 0.75, maxCriticalMisses: 0 }).covered).toBe(3);
+    expect(coverageAtBar(rows, { minAgreement: 0.75, maxCriticalMisses: 1 }).covered).toBe(5);
+  });
+
+  it('takes rows with the same confidence in or out together', () => {
+    const rows = [row('k', 'k', 0.9), row('k', 'd', 0.9), row('k', 'k', 0.9)];
+    expect(coverageAtBar(rows, { minAgreement: 0.95 }).covered).toBe(0);
+  });
+
+  it('leaves rows either backend left unanswered out of McNemar', () => {
+    const a = [row('k', 'k'), row('k', 'k'), row('k', 'k')];
+    const b = [row('k', null), row('k', null), row('k', 'd')];
+    expect(mcnemar(a, b)).toMatchObject({ onlyA: 1, onlyB: 0, skipped: 2 });
+  });
+
+  it('rounds relevance like the live verdict before telling a moved verdict apart', async () => {
+    const lane = await loadLane('danny-relevance');
+    const probs = { 0: 0.05, 1: 0.05, 2: 0.6, 3: 0.3 };
+    const near = { relevance: { score: 1.996, probabilities: probs }, hype_or_promo: { noul: 0 }, security_or_breaking: { noul: 0 } };
+    expect(lane.verdict(near, {})).toBe('keep');
+    expect(rowConfidence(lane, near, {}, 'keep')).toBeCloseTo(0.9);
+    const hyped = { ...near, hype_or_promo: { noul: 0.9 } };
+    expect(lane.verdict(hyped, {})).toBe('maybe');
+    expect(rowConfidence(lane, hyped, {}, 'maybe')).toBeNull();
+  });
+
+  it('gives danny-relevance no confidence on a row the hype or security answer moved', async () => {
+    const lane = await loadLane('danny-relevance');
+    const probs = { 0: 0.02, 1: 0.03, 2: 0.15, 3: 0.8 };
+    const plain = { relevance: { score: 2.7, probabilities: probs }, hype_or_promo: { noul: 0 }, security_or_breaking: { noul: 0 } };
+    expect(rowConfidence(lane, plain, {}, lane.verdict(plain, {}))).toBeCloseTo(0.95);
+    const hyped = { ...plain, hype_or_promo: { noul: 0.9 } };
+    expect(lane.verdict(hyped, {})).toBe('maybe');
+    expect(rowConfidence(lane, hyped, {}, 'maybe')).toBeNull();
+    const c = calibrationBands([{ label: 'maybe', predicted: 'maybe', confidence: null }, { label: 'keep', predicted: 'keep', confidence: 0.95 }]);
+    expect(c).toMatchObject({ rows: 1, withoutConfidence: 1 });
+  });
+
+  it('runs an exact McNemar test on paired rows', () => {
+    const a = [row('k', 'k'), row('k', 'k'), row('k', 'k'), row('k', 'k'), row('k', 'd')];
+    const b = [row('k', 'd'), row('k', 'd'), row('k', 'd'), row('k', 'd'), row('k', 'd')];
+    const m = mcnemar(a, b);
+    expect(m).toMatchObject({ onlyA: 4, onlyB: 0 });
+    expect(m.p).toBeCloseTo(0.125);
+    expect(mcnemar(a, a).p).toBe(1);
+  });
+
+  it('prints the bands, the coverage line and the pairs from a real replay', async () => {
+    const lane = await loadLane('danny-relevance');
+    const rows = [
+      { text: 'a', label: 'keep' },
+      { text: 'b', label: 'drop' },
+    ];
+    const rel = { a: 2.5, b: 0.2 };
+    const { fn } = stubFetch((body) => dannyAnswers(rel[body.state.news_item]));
+    const jev = await scoreBackend({ lane, backend: 'jev', rows, env: { TYPESAFE_API_KEY: 'k' }, fetchImpl: fn });
+    const anthropic = fakeAnthropic(() => ({
+      relevance: { pick: '3', probabilities: { 0: 0, 1: 0, 2: 0.1, 3: 0.9 } },
+      hype_or_promo: { p_yes: 0 },
+      security_or_breaking: { p_yes: 0 },
+    }));
+    const haiku = await scoreBackend({ lane, backend: 'haiku', rows, env: {}, anthropic });
+    expect(jev.calibration.rows).toBe(2);
+    expect(jev.coverage).toMatchObject({ rows: 2 });
+    const text = formatCalibration(lane, [jev, haiku, { backend: 'gemini', skipped: 'GEMINI_API_KEY is not set' }]);
+    expect(text).toMatch(/jev:\n  ECE [\d.]+ over 2 rows/);
+    expect(text).toMatch(/haiku:/);
+    expect(text).not.toMatch(/gemini:/);
+    expect(text).toMatch(/Coverage at the bar: /);
+    expect(formatPaired([jev, haiku])).toMatch(/\| jev \| haiku \| \d+ \| \d+ \| [\d.]+ \|/);
+    expect(formatPaired([jev])).toBe('');
   });
 });

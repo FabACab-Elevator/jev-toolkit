@@ -37,7 +37,7 @@ export async function loadLane(name) {
  * Wrap use-cases/<name>/usecase.mjs (the box's jev-ask lane) as a toolkit lane. The use case
  * stays the one source: its prepare() builds the state and questions, its decide() the verdict.
  */
-export async function fromUseCase(name, { data, labels, criticalMiss, labelProbabilities, bar }) {
+export async function fromUseCase(name, { data, labels, criticalMiss, labelProbabilities, confidence, bar }) {
   const file = path.join(HERE, '..', 'use-cases', name, 'usecase.mjs');
   const uc = (await import(pathToFileURL(file).href)).default;
   return {
@@ -56,6 +56,7 @@ export async function fromUseCase(name, { data, labels, criticalMiss, labelProba
     fallbackFor: (ctx = {}) => uc.decide(null, ctx).verdict,
     criticalMiss,
     labelProbabilities,
+    confidence,
     bar,
   };
 }
