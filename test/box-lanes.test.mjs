@@ -192,4 +192,43 @@ describe('box jev-ask from this repo', () => {
     expect(fs.statSync(path.join(home, 'shadow-logs', 'leo-sweep.jsonl')).mode & 0o777).toBe(0o600);
     expect(fs.statSync(path.join(home, 'shadow-logs')).mode & 0o777).toBe(0o700);
   });
+
+  it('keeps text for labeling on a public lane named in JEV_LOG_TEXT, with the bot call beside it', () => {
+    const home = tmp();
+    const logs = tmp();
+    const text = 'Claude Code 2.1.400 adds hook X\nhttps://example.com/post';
+    execFileSync(process.execPath, [path.join(ROOT, 'lib', 'jev-ask.mjs'), 'danny-relevance', '--bot-call', 'keep', '--caller', 'danny'], {
+      input: text,
+      env: { ...process.env, JEV_ENABLED: '0', JEV_HOME: home, JEV_LOG_DIR: logs, JEV_LOG_TEXT: 'danny-relevance,joey-relevance' },
+    });
+    const rows = fs.readFileSync(path.join(logs, 'text-log', 'danny-relevance.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].text).toBe(text);
+    expect(rows[0].sha256).toBe(itemSha(text, null));
+    expect(rows[0].bot_call).toBe('keep');
+    expect(rows[0].caller).toBe('danny');
+    // The shadow log still never holds the text.
+    expect(fs.readFileSync(path.join(home, 'shadow-logs', 'danny-relevance.jsonl'), 'utf8')).not.toContain('hook X');
+  });
+
+  it('never keeps text for a private lane, even when JEV_LOG_TEXT names it', () => {
+    const logs = tmp();
+    execFileSync(process.execPath, [path.join(ROOT, 'lib', 'jev-ask.mjs'), 'leo-sweep'], {
+      input: 'Fixed the sync, see commit abc1234',
+      env: { ...process.env, JEV_ENABLED: '0', JEV_HOME: tmp(), JEV_LOG_DIR: logs, JEV_LOG_TEXT: '1' },
+    });
+    expect(fs.existsSync(path.join(logs, 'text-log', 'leo-sweep.jsonl'))).toBe(false);
+  });
+
+  it('keeps no text when JEV_LOG_TEXT is unset, or with --no-log', () => {
+    const logs = tmp();
+    const env = { ...process.env, JEV_ENABLED: '0', JEV_HOME: tmp(), JEV_LOG_DIR: logs };
+    delete env.JEV_LOG_TEXT;
+    execFileSync(process.execPath, [path.join(ROOT, 'lib', 'jev-ask.mjs'), 'danny-relevance'], { input: 'a post', env });
+    execFileSync(process.execPath, [path.join(ROOT, 'lib', 'jev-ask.mjs'), 'danny-relevance', '--no-log'], {
+      input: 'another post',
+      env: { ...env, JEV_LOG_TEXT: '1' },
+    });
+    expect(fs.existsSync(path.join(logs, 'text-log', 'danny-relevance.jsonl'))).toBe(false);
+  });
 });

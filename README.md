@@ -49,6 +49,8 @@ A **lane** is one decision the fleet makes over and over, written once in `lanes
 
 `use-cases/`, `lib/` and `bin/jev-ask` are the agent box's shadow-mode `jev-ask`, imported byte for byte on 2026-12-09 ([BOX-EXPORT.md](BOX-EXPORT.md) has every file's box path and sha256). This repo is now their source. In this repo `lib/jev-ask.mjs` reads lanes from `use-cases/` and the client from `client.mjs`; shadow logs stay in `$JEV_HOME/shadow-logs` (default `~/jev/shadow-logs`). The box still runs its own copies until someone points its `~/.local/bin/jev-ask` at this repo's `bin/jev-ask` from a `~/jev/jev-toolkit` checkout. Change a lane here, by PR, and never on the box. Lanes changed here since the import (see `git log use-cases/`) no longer match the box's copies until the box runs from this repo.
 
+**Text for labeling on the box (2026-12-15).** `bin/jev-ask` sets `JEV_LOG_TEXT=danny-relevance,joey-relevance` unless it's already set. For those two public lanes, `lib/jev-ask.mjs` also writes each item's text, the bot's own call (`--bot-call`) and the model's verdict to `text-log/<lane>.jsonl` under `JEV_LOG_DIR` (default: the checkout), the file `label.mjs` reads. A private lane never writes text, whatever `JEV_LOG_TEXT` says. Set `JEV_LOG_TEXT=0` to stop it.
+
 **Backends** (`backends.mjs`) all take the same questions and return Jev-shaped answers:
 
 | Backend | What it calls | May see |
