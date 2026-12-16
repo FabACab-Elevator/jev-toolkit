@@ -7,6 +7,7 @@
  */
 import { fromUseCase } from './index.mjs';
 import { T } from '../use-cases/danny-relevance/usecase.mjs';
+import { r2, scoreOf } from '../lib/helpers.mjs';
 
 /**
  * Rough label probabilities for the Brier line: P(level >= 2) as keep, P(level 1) as maybe,
@@ -34,8 +35,9 @@ export default await fromUseCase('danny-relevance', {
    */
   confidence(answers, _ctx, verdict) {
     const probs = labelProbabilities(answers);
-    const s = answers?.relevance?.score;
-    if (!probs || typeof s !== 'number') return null;
+    // Same rounding as the live verdict (usecase.mjs decide), so a score at a cutoff reads the same.
+    const s = r2(scoreOf(answers, 'relevance'));
+    if (!probs || s == null) return null;
     const fromRelevance = s >= T.keep ? 'keep' : s >= T.maybe ? 'maybe' : 'drop';
     return fromRelevance === verdict ? probs[verdict] : null;
   },

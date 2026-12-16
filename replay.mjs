@@ -361,7 +361,7 @@ export function formatCalibration(lane, results) {
     lines.push(
       '',
       c && c.covered
-        ? `  Coverage at the bar: ${pct(c.coverage)} (${c.covered} of ${c.rows} rows) at confidence >= ${num(c.threshold)}, agreement ${pct(c.agreement)}`
+        ? `  Coverage at the bar: ${pct(c.coverage)} (${c.covered} of ${c.rows} rows) at confidence >= ${c.threshold}, agreement ${pct(c.agreement)}`
         : '  Coverage at the bar: 0% (no confidence threshold holds the bar)',
     );
   }

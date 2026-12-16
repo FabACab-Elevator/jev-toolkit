@@ -293,7 +293,8 @@ export function geminiToJevAnswers(questions, answers) {
       });
       const total = Object.values(byLevel).reduce((s, v) => s + Math.max(0, v), 0);
       let score = null;
-      let probabilities = raw;
+      // No readable probability mass: keep the score, but give the replay no probabilities to grade.
+      let probabilities = null;
       if (total > 0) {
         probabilities = normalizeProbs(byLevel, levels.map((_, i) => String(i)));
         score = Object.entries(probabilities).reduce((s, [k, v]) => s + Number(k) * v, 0);
@@ -319,10 +320,18 @@ export function geminiToJevAnswers(questions, answers) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Wait time from a Retry-After header (seconds), capped at 5 s; else exponential backoff. */
-function retryWait(res, attempt) {
-  const s = Number(res?.headers?.get?.('retry-after'));
-  return res && Number.isFinite(s) && s >= 0 ? Math.min(s * 1000, 5000) : 250 * 2 ** attempt;
+/**
+ * Wait before a retry: Retry-After as seconds or an HTTP date, capped at 5 s; when it's
+ * absent or unreadable, exponential backoff (250 ms, then 500 ms). Exported for tests.
+ */
+export function retryWait(res, attempt, now = Date.now()) {
+  const backoff = 250 * 2 ** attempt;
+  const h = res?.headers?.get?.('retry-after');
+  if (typeof h !== 'string' || !h.trim()) return backoff;
+  const v = h.trim();
+  if (/^\d+$/.test(v)) return Math.min(Number(v) * 1000, 5000);
+  const at = Date.parse(v);
+  return Number.isFinite(at) ? Math.min(Math.max(0, at - now), 5000) : backoff;
 }
 
 /** Floor for one Gemini attempt; Google quotes 120-170 ms, this leaves room for the network. */

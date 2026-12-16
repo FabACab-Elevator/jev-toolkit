@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { decide, dataGate, isLocalHost, haikuToJevAnswers, geminiToJevAnswers, toGeminiQuestions } from '../backends.mjs';
+import { decide, dataGate, isLocalHost, haikuToJevAnswers, geminiToJevAnswers, toGeminiQuestions, retryWait } from '../backends.mjs';
 import { logDecision, purgeTextLog, textLoggingOn, sha256, withFileLock, appendJsonl } from '../decision-log.mjs';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -550,6 +550,31 @@ describe('gemini backend, unreadable and slow answers', () => {
     expect(geminiToJevAnswers(q, { r: { score: '' } })).toEqual({});
   });
 
+  it('gives a score-only answer no probabilities, so it counts for agreement but not Brier or bands', async () => {
+    const q = { r: score('r', levels) };
+    const a = geminiToJevAnswers(q, { r: { score: 2 } });
+    expect(a.r).toMatchObject({ score: 2, probabilities: null });
+    const lane = await loadLane('danny-relevance');
+    const answers = { relevance: a.r, hype_or_promo: { noul: 0 }, security_or_breaking: { noul: 0 } };
+    expect(lane.verdict(answers, {})).toBe('keep');
+    expect(lane.labelProbabilities(answers)).toBeNull();
+    expect(rowConfidence(lane, answers, {}, 'keep')).toBeNull();
+  });
+
+  it('waits for Retry-After in seconds or as a date, else backs off', () => {
+    const res = (h) => new Response(null, { status: 429, headers: h == null ? {} : { 'retry-after': h } });
+    expect(retryWait(res(null), 0)).toBe(250);
+    expect(retryWait(res(null), 1)).toBe(500);
+    expect(retryWait(res(''), 0)).toBe(250);
+    expect(retryWait(res('2'), 0)).toBe(2000);
+    expect(retryWait(res('60'), 0)).toBe(5000);
+    const now = Date.parse('Wed, 16 Dec 2026 13:00:00 GMT');
+    expect(retryWait(res('Wed, 16 Dec 2026 13:00:03 GMT'), 0, now)).toBe(3000);
+    expect(retryWait(res('Wed, 16 Dec 2026 12:59:00 GMT'), 0, now)).toBe(0);
+    expect(retryWait(res('soon'), 1)).toBe(500);
+    expect(retryWait(null, 0)).toBe(250);
+  });
+
   it('drops a choice that is not one of the options', () => {
     expect(geminiToJevAnswers({ k: choice('k', { a: '', b: '' }) }, { k: { choice: 'z', confidence: 0.9 } })).toEqual({});
   });
@@ -629,6 +654,17 @@ describe('replay confidence bands', () => {
     const a = [row('k', 'k'), row('k', 'k'), row('k', 'k')];
     const b = [row('k', null), row('k', null), row('k', 'd')];
     expect(mcnemar(a, b)).toMatchObject({ onlyA: 1, onlyB: 0, skipped: 2 });
+  });
+
+  it('rounds relevance like the live verdict before telling a moved verdict apart', async () => {
+    const lane = await loadLane('danny-relevance');
+    const probs = { 0: 0.05, 1: 0.05, 2: 0.6, 3: 0.3 };
+    const near = { relevance: { score: 1.996, probabilities: probs }, hype_or_promo: { noul: 0 }, security_or_breaking: { noul: 0 } };
+    expect(lane.verdict(near, {})).toBe('keep');
+    expect(rowConfidence(lane, near, {}, 'keep')).toBeCloseTo(0.9);
+    const hyped = { ...near, hype_or_promo: { noul: 0.9 } };
+    expect(lane.verdict(hyped, {})).toBe('maybe');
+    expect(rowConfidence(lane, hyped, {}, 'maybe')).toBeNull();
   });
 
   it('gives danny-relevance no confidence on a row the hype or security answer moved', async () => {
